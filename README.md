@@ -112,7 +112,7 @@ Defaults use Google AI Studio / Gemini 3.8 Flash for both roles. The key must st
 
 The bot must remain running for Telegram button presses to be processed. GitHub's scheduled audit continues independently while the bot is offline, but interactive approval and configuration are unavailable until it reconnects.
 
-Never commit `.env`. The bot requires `Actions: Read and write` on its PAT to update repository variables and secrets.
+Never commit `.env`. The PAT needs `Contents: Read and write` on `ai-orchestrator` for repository dispatch, `Secrets: Read and write` to store provider keys, and `Variables: Read and write` to maintain settings.
 
 ## First test
 
