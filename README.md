@@ -1,115 +1,136 @@
 # AI Org Orchestrator
 
-Оркестратор для GitHub-организации: ежедневный технический обзор репозиториев через Gemini, карточки с действиями в Telegram и выполнение выбранной задачи через Aider с созданием Pull Request.
+Русская инструкция: [README_RU.md](README_RU.md).
 
-**Никаких автоматических merge:** каждое изменение уходит в отдельную ветку и PR для ручной проверки.
+Telegram-first control panel for automated technical audits of the `LeksikaLang` GitHub organization.
 
-## Что умеет
+The project combines GitHub Actions, a Telegram bot, and Aider. The bot controls provider/model selection and audit settings using inline buttons. GitHub Actions performs scheduled or manual audits and opens a separate Pull Request only after an explicit Telegram approval.
 
-- По расписанию или вручную получает все доступные репозитории организации через GitHub API.
-- Пропускает форки, архивы и репозитории из `IGNORED_REPOS`.
-- Анализирует метаданные, список файлов и (по умолчанию) первые 1 800 символов README через Gemini.
-- Отправляет в Telegram карточку на каждый репозиторий с кнопками «Выполнить», «Отклонить» и «Уточнить».
-- По подтверждению запускает отдельный workflow, который проверяет, что репозиторий находится в заданной организации, клонирует его, применяет изменение с помощью Aider и открывает PR.
-- Не требует держать сам аудит-скрипт постоянно запущенным. Постоянно работает только небольшой Telegram polling-бот.
+**No automatic merge.** Every code change is isolated in a branch and must be reviewed and merged by a human.
 
-## Структура
+## What it does
 
-```text
-.github/workflows/orchestrator.yml   # расписание, аудит и выполнение задач
-scripts/audit_org.py                # обход репозиториев + Gemini + Telegram
-scripts/validate_dispatch.py        # проверка входящего задания
-bot.py                              # Telegram-кнопки и отправка repository_dispatch
-requirements.txt
-.env.example
-```
+- Audits public and private repositories visible to the GitHub token in the organization.
+- Skips forks, archived repositories, and repositories excluded in Telegram.
+- Sends one recommendation card per repository to Telegram.
+- Supports **Run**, **Reject**, and **Add instructions** actions on audit cards.
+- Lets the owner choose separate providers and models for audit and coding.
+- Lets the owner set API keys from a private Telegram chat; the bot encrypts them with the GitHub Actions repository public key and stores them as GitHub Actions Secrets.
+- Lets the owner enable/disable the daily audit, toggle README sharing, and maintain the ignored-repository list.
+- Creates a branch and Pull Request after an approved task; never pushes to the target default branch.
 
-## 1. Создание репозитория
+The audit model receives repository metadata, up to 100 file paths, and an optional README excerpt. It does **not** receive the full source tree. Full source is cloned only for an explicitly approved coding task.
 
-Создайте **публичный** репозиторий `ai-orchestrator` в организации `leksikalang` и загрузите туда содержимое этого проекта. Репозиторий публичный только ради открытого кода workflow; ключи и токены в исходниках не хранятся.
+## Telegram controls
 
-В GitHub Actions публичность репозитория не делает значения Secrets публичными. Всё равно не печатайте секреты и не передавайте их в аргументах команд.
+Start the local bot and send `/start` or `/menu`.
 
-## 2. GitHub token
-
-Создайте Fine-grained Personal Access Token, выдав доступ только к `ai-orchestrator` и тем репозиториям организации, которые разрешено анализировать и изменять.
-
-Нужные права:
-
-- Для `ai-orchestrator`: **Contents — Read and write** (бот отправляет `repository_dispatch`).
-- Для целевых репозиториев: **Contents — Read and write**, **Pull requests — Read and write**, **Metadata — Read**.
-
-Организация может требовать одобрение Fine-grained PAT. Не выдавайте токену доступ ко всем личным репозиториям без необходимости. Если используете классический PAT, ограничьте его доступ настолько, насколько позволяет политика организации, и проверьте SSO authorization.
-
-## 3. GitHub Actions Secrets и Variables
-
-Откройте `ai-orchestrator → Settings → Secrets and variables → Actions`.
-
-Добавьте в **Secrets**:
-
-| Secret | Значение |
+| Telegram control | What it does |
 |---|---|
-| `GH_PAT` | Fine-grained PAT из шага 2 |
-| `GEMINI_API_KEY` | ключ Gemini API |
-| `TG_BOT_TOKEN` | токен Telegram-бота от BotFather |
-| `TG_CHAT_ID` | ID личного чата или группы, куда слать карточки |
+| Run audit now | Dispatches an immediate organization audit |
+| Audit provider / coder provider | Browses compatible providers from AIMonster |
+| Audit key / coder key | Stores the corresponding provider key as a GitHub Actions Secret |
+| Status | Shows active providers, models, key presence and settings |
+| Ignored repositories | Includes/excludes non-fork, non-archived repositories |
+| Auto-audit on/off | Enables/disables the daily scheduled run |
+| README on/off | Controls whether a short README excerpt is sent to the audit model |
 
-Добавьте в **Variables**:
+Commands: `/start`, `/menu`, `/status`, `/id`, `/help`.
 
-| Variable | Пример / назначение |
-|---|---|
-| `ORG_NAME` | `leksikalang` |
-| `IGNORED_REPOS` | `ai-orchestrator,.github` — имена через запятую |
-| `GEMINI_AUDIT_MODEL` | `gemini-3.8-flash` |
-| `AIDER_MODEL` | `flash` — встроенный alias Aider для Gemini Flash Latest |
-| `AUDIT_DELAY_SECONDS` | `15` — пауза между репозиториями (бережный режим для лимитов API) |
-| `AUDIT_INCLUDE_README` | `true` или `false` |
+### Provider catalog
 
-Если README приватных проектов не следует передавать Gemini, установите `AUDIT_INCLUDE_README=false`. Даже в этом режиме в Gemini отправляются имя, описание и пути файлов репозитория.
+The Telegram bot reads the provider catalog from the pinned AIMonster commit:
 
-## 4. Telegram bot
+`zmlsaggg/AIMonster`, catalog commit `60be04bd2028f5c5038bb0a0b0cbbbf8a962bd3a`.
 
-1. Создайте бота через [@BotFather](https://t.me/BotFather).
-2. Скопируйте `.env.example` в `.env` на своём ПК или доверенном VPS.
-3. Заполните `TG_BOT_TOKEN`, `GH_PAT` и `ORCHESTRATOR_REPO=leksikalang/ai-orchestrator`.
-4. Установите зависимости и запустите:
+The source snapshot contains 89 providers and 517 models. The Telegram selector filters that catalog to remote HTTPS providers that expose an OpenAI-compatible chat API and do not require local-only runtime configuration. At the pinned revision this produces **73 providers and 417 chat models**.
 
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# Linux/macOS:
-# source .venv/bin/activate
-pip install -r requirements.txt
-python bot.py
-```
+Local providers such as Ollama/LM Studio, non-chat models, providers requiring extra account-specific URL fields, and non-OpenAI-compatible APIs are excluded from this GitHub-hosted Aider path. Their presence in the source catalog does not mean they are supported by this workflow.
 
-Напишите боту `/start`, затем `/id`. Значение **Telegram user ID** добавьте в `.env` как `TELEGRAM_ALLOWED_USER_IDS` и перезапустите бота. Для нескольких владельцев укажите ID через запятую. На первом запуске allowlist можно оставить пустым: бот позволит узнать свой ID командой `/id`, но не даст нажимать действия до заполнения allowlist. `TG_CHAT_ID` — ID чата, куда GitHub Actions отправляет карточки; это может быть личный чат или группа.
+The source catalog is MIT-licensed. Attribution and the upstream license are included in `data/PROVIDERS-NOTICE.md` and `data/PROVIDERS-MIT-LICENSE.txt`.
 
-Бот можно держать на Windows ПК или VPS. Пока процесс `bot.py` выключен, новые нажатия кнопок не будут обрабатываться; сами запланированные аудиты продолжат выполняться, но Telegram callback не сможет запустить задачу.
+## GitHub setup
 
-## 5. Первый запуск
+Create a **public** organization repository named `ai-orchestrator` and upload the contents of this project so `.github/`, `scripts/`, `data/`, `bot.py`, and `requirements.txt` are at the repository root.
 
-1. В `Actions` включите workflows, если GitHub запросит разрешение.
-2. Откройте `AI Org Orchestrator` → `Run workflow`.
-3. Проверьте, что Telegram получил карточки по нужным репозиториям.
-4. Нажмите «Выполнить» на тестовом репозитории. Должна появиться ветка `ai/orchestrator-<run_id>` и PR.
-5. Изучите diff и проверки перед merge.
+### Fine-grained Personal Access Token
 
-По умолчанию аудит запускается ежедневно в 06:00 UTC. Для проверки можно также использовать `workflow_dispatch`.
+Create a Fine-grained PAT with resource owner `LeksikaLang`.
 
-## Безопасность и ограничения
+Repository access:
+- Select `ai-orchestrator`.
+- Select every organization repository the orchestrator is allowed to audit or modify.
 
-- Не добавляйте токены в `.env.example`, README, исходники или workflow literals.
-- Fine-grained PAT должен иметь доступ к каждому целевому репозиторию; иначе приватный репозиторий не будет доступен или PR не создастся.
-- Анализ README отправляет его короткий фрагмент стороннему Gemini API. Отключите README-анализ для репозиториев с конфиденциальным содержимым.
-- Gemini-аудит видит только метаданные, пути файлов и небольшой фрагмент README; он не запускает проект и не доказывает наличие дефекта.
-- Ответы модели и содержимое репозиториев считаются недоверенными данными. Перед checkout задание валидируется и ограничивается репозиториями заданной организации.
-- Aider получает доступ к содержимому клонированного репозитория и может менять файлы в нём. PR нужно проверять вручную.
-- Workflow не сливает PR и не меняет настройки репозитория.
-- Telegram-бот разрешает действия только для ID из `TELEGRAM_ALLOWED_USER_IDS`.
-- Используйте отдельный PAT с минимальными правами и периодически ротируйте его.
+Permissions:
+- On `ai-orchestrator`: **Contents — Read and write** (repository dispatch); **Secrets — Read and write** (encrypted API keys); **Variables — Read and write** (Telegram settings).
+- On target repositories: **Contents — Read and write**; **Pull requests — Read and write**; **Metadata — Read**.
 
-## Настройка модели
+GitHub exposes repository Secrets and Variables as separate fine-grained token permissions; selecting only the general Actions permission is not sufficient for the bot's secret/variable API calls. The organization may require an administrator to approve the token. Do not grant unrelated personal repositories.
 
-Модели задаются переменными `GEMINI_AUDIT_MODEL` и `AIDER_MODEL`; их можно менять в GitHub Variables без коммита кода. Идентификаторы моделей и доступность бесплатной квоты меняются со временем — проверяйте актуальный список в документации Gemini перед переключением.
+### Actions Secrets
+
+Open `ai-orchestrator → Settings → Secrets and variables → Actions → Secrets`.
+
+Required:
+- `GH_PAT` — the Fine-grained PAT described above.
+- `TG_BOT_TOKEN` — token from Telegram BotFather.
+- `TG_CHAT_ID` — destination private chat or group ID where audit cards should be sent.
+
+Provider keys are added from Telegram and stored as:
+- `AUDIT_API_KEY` — provider used for repository audits.
+- `CODING_API_KEY` — provider used by Aider.
+
+For backward compatibility, the workflow can also use `LLM_API_KEY` or `GEMINI_API_KEY` when the role-specific secret is absent. Do not put keys in repository files or Variables.
+
+### Actions Variables
+
+Open `ai-orchestrator → Settings → Secrets and variables → Actions → Variables`.
+
+Bootstrap these:
+- `ORG_NAME` = `leksikalang`
+- `IGNORED_REPOS` = `ai-orchestrator,.github`
+
+The Telegram bot creates/updates provider settings automatically. It uses:
+- `AUDIT_PROVIDER_SLUG`, `AUDIT_PROVIDER_NAME`, `AUDIT_BASE_URL`, `AUDIT_MODEL_ID`, `AUDIT_MODEL_NAME`
+- `CODING_PROVIDER_SLUG`, `CODING_PROVIDER_NAME`, `CODING_BASE_URL`, `CODING_MODEL_ID`, `CODING_MODEL_NAME`
+- `AUDIT_ENABLED`, `AUDIT_INCLUDE_README`
+
+Optional tuning variables are `AUDIT_DELAY_SECONDS` (default 8) and `AUDIT_MAX_REPOS` (default 150).
+
+Defaults use Google AI Studio / Gemini 3.8 Flash for both roles. The key must still be added.
+
+## Run the Telegram bot on Windows
+
+1. Download or clone this repository to your PC.
+2. Copy `.env.example` to `.env`.
+3. Create a Telegram bot using [@BotFather](https://t.me/BotFather) and put the token in `TG_BOT_TOKEN`.
+4. Put the Fine-grained PAT in `GH_PAT`.
+5. Set `ORCHESTRATOR_REPO=LeksikaLang/ai-orchestrator` and `ORG_NAME=leksikalang`.
+6. Start `start_bot.bat`.
+7. Open the bot, send `/id`, copy the **Telegram user ID** into `TELEGRAM_ALLOWED_USER_IDS` in `.env`, and restart the bot.
+8. Send `/start`, choose an audit provider and model, choose a coding provider and model, then add each API key using the corresponding button.
+
+The bot must remain running for Telegram button presses to be processed. GitHub's scheduled audit continues independently while the bot is offline, but interactive approval and configuration are unavailable until it reconnects.
+
+Never commit `.env`. The bot requires `Actions: Read and write` on its PAT to update repository variables and secrets.
+
+## First test
+
+1. In GitHub open `Actions → AI Org Orchestrator`.
+2. Run the workflow manually once.
+3. Confirm audit cards arrive in Telegram.
+4. Approve a small task on a low-risk test repository.
+5. Review the generated PR, diff, and CI checks before merging.
+
+The scheduled audit runs daily at 06:00 UTC. It can be enabled/disabled from Telegram. A manual audit started in Telegram still runs even when the daily schedule is disabled.
+
+## Privacy and security notes
+
+- The bot only accepts management actions from IDs in `TELEGRAM_ALLOWED_USER_IDS`.
+- API keys are entered only in a private chat. The bot attempts to delete the incoming key message immediately and stores the key as a GitHub-encrypted Actions Secret. Telegram is still an external service; users who do not want to send keys through Telegram should add the secrets manually in GitHub Settings.
+- GitHub does not return existing secret values to the bot; the bot can only set, delete, or check whether a secret name exists.
+- README sharing is disabled by default. When enabled, the first 1,800 characters are sent to the selected third-party model provider.
+- Repository file paths and README text are treated as untrusted input by the audit prompt. The audit is a limited heuristic review, not a full source-code security scan.
+- The coding agent receives the full target repository after explicit approval. Treat its PR as untrusted until reviewed and tested.
+- The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned AIMonster catalog, checks that the target belongs to the configured organization, and never merges a PR.
+- Never put a secret in a Telegram prompt, issue, commit, or PR description.
