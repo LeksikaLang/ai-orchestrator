@@ -446,7 +446,7 @@ async def show_status(message: Message) -> None:
     try:
         await message.answer(status_text(), parse_mode=ParseMode.HTML, reply_markup=main_keyboard())
     except requests.RequestException:
-        await message.answer("Не удалось прочитать настройки GitHub. Проверь GH_PAT и права Actions.")
+        await message.answer("Не удалось прочитать настройки GitHub. Проверь GH_PAT и права Contents, Secrets и Variables.")
 
 
 @dp.callback_query(F.data == "menu")
@@ -660,7 +660,7 @@ async def receive_api_key(message: Message, state: FSMContext) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         await message.answer(
-            f"Не удалось сохранить ключ в GitHub. Проверь Actions: Read and write в GH_PAT. "
+            f"Не удалось сохранить ключ в GitHub. Проверь Secrets: Read and write в GH_PAT. "
             f"Детали: {type(exc).__name__}."
         )
 
