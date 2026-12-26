@@ -136,15 +136,44 @@ def set_secret(name: str, secret_value: str) -> None:
     gh_request("PUT", f"{repo_api_path()}/actions/secrets/{name}", json_body=body)
 
 
+def action_secret_names() -> set[str]:
+    """Return all Actions Secret names without ever reading secret values."""
+    names: set[str] = set()
+    page = 1
+    while True:
+        response = requests.get(
+            f"{API_URL}{repo_api_path()}/actions/secrets",
+            headers=GH_HEADERS,
+            params={"per_page": 100, "page": page},
+            timeout=20,
+        )
+        response.raise_for_status()
+        items = response.json().get("secrets", [])
+        names.update(
+            str(item["name"])
+            for item in items
+            if isinstance(item, dict) and item.get("name")
+        )
+        if len(items) < 100:
+            break
+        page += 1
+    return names
+
+
 def secret_exists(name: str) -> bool:
-    response = requests.get(
-        f"{API_URL}{repo_api_path()}/actions/secrets",
-        headers=GH_HEADERS,
-        params={"per_page": 100},
-        timeout=20,
-    )
-    response.raise_for_status()
-    return any(item.get("name") == name for item in response.json().get("secrets", []))
+    return name in action_secret_names()
+
+
+def effective_secret_name(role: str, names: set[str] | None = None) -> str | None:
+    """Match the same secret fallback order used by the GitHub Actions workflow."""
+    candidates = {
+        "a": ("AUDIT_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY"),
+        "c": ("CODING_API_KEY", "LLM_API_KEY", "GEMINI_API_KEY"),
+    }
+    if role not in candidates:
+        raise ValueError("Unknown provider role")
+    available = names if names is not None else action_secret_names()
+    return next((name for name in candidates[role] if name in available), None)
 
 
 def dispatch_event(event_type: str, payload: dict[str, Any] | None = None) -> int:
@@ -318,9 +347,11 @@ def set_provider(role: str, provider: dict[str, Any]) -> None:
     set_variable(f"{prefix}_MODEL_NAME", default_model.get("name", default_model["id"]))
 
 
-def current_api_status(role: str) -> str:
-    configured = secret_exists(role_secret(role))
-    return "✅ ключ сохранён" if configured else "⚠️ ключ не добавлен"
+def current_api_status(role: str, names: set[str] | None = None) -> str:
+    secret_name = effective_secret_name(role, names)
+    if not secret_name:
+        return "⚠️ ключ не добавлен"
+    return f"✅ ключ сохранён (<code>{html.escape(secret_name)}</code>)"
 
 
 def status_text() -> str:
@@ -329,14 +360,15 @@ def status_text() -> str:
     schedule = get_variable("AUDIT_ENABLED", "true").lower() != "false"
     readme = get_variable("AUDIT_INCLUDE_README", "false").lower() == "true"
     ignored = get_variable("IGNORED_REPOS", "ai-orchestrator,.github")
+    secret_names = action_secret_names()
     providers = supported_providers()
     model_count = sum(len(chat_models(provider)) for provider in providers)
     return (
         "<b>Состояние оркестратора</b>\n\n"
         f"<b>Аудит:</b> {html.escape(audit['name'])} / <code>{html.escape(audit['model'])}</code>\n"
-        f"Ключ: {current_api_status('a')}\n\n"
+        f"Ключ: {current_api_status('a', secret_names)}\n\n"
         f"<b>Кодер:</b> {html.escape(coding['name'])} / <code>{html.escape(coding['model'])}</code>\n"
-        f"Ключ: {current_api_status('c')}\n\n"
+        f"Ключ: {current_api_status('c', secret_names)}\n\n"
         f"<b>Автоаудит:</b> {'включён' if schedule else 'выключен'}\n"
         f"<b>README в Gemini/LLM:</b> {'включён' if readme else 'выключен'}\n"
         f"<b>Исключения:</b> <code>{html.escape(ignored or '—')}</code>\n\n"
@@ -609,26 +641,73 @@ async def choose_model(callback: CallbackQuery) -> None:
         await callback.answer(f"Не удалось сохранить: {type(exc).__name__}", show_alert=True)
 
 
-@dp.callback_query(F.data.startswith("key:"))
-async def ask_for_api_key(callback: CallbackQuery, state: FSMContext) -> None:
+async def begin_api_key_input(
+    callback: CallbackQuery,
+    state: FSMContext,
+    role: str,
+    *,
+    force: bool = False,
+) -> None:
     if not allowed(callback.from_user.id):
         await callback.answer("Нет доступа", show_alert=True)
         return
-    _, role = callback.data.split(":", 1)
     if role not in {"a", "c"}:
         await callback.answer("Неизвестный тип ключа", show_alert=True)
         return
     if not callback.message or callback.message.chat.type != ChatType.PRIVATE:
         await callback.answer("API-ключ можно отправлять только в личный чат с ботом", show_alert=True)
         return
+
+    try:
+        existing_secret = effective_secret_name(role)
+    except requests.RequestException:
+        await callback.answer(
+            "Не удалось проверить GitHub Secrets. Проверь GH_PAT и разрешение Secrets: Read.",
+            show_alert=True,
+        )
+        return
+
+    if existing_secret and not force:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="🔁 Задать отдельный ключ",
+                callback_data=f"keyforce:{role}",
+            )],
+            [InlineKeyboardButton(text="↩️ Меню", callback_data="menu")],
+        ])
+        await callback.message.answer(
+            f"✅ Для {role_label(role)} уже доступен секрет "
+            f"<code>{html.escape(existing_secret)}</code>.\n"
+            "GitHub Actions автоматически использует его как ключ провайдера. "
+            "Повторно вводить ключ не нужно.\n\n"
+            "Отдельный ключ можно задать только при необходимости:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+        )
+        await callback.answer("Ключ уже настроен")
+        return
+
     await state.set_state(SetKeyState.waiting_for_key)
     await state.update_data(key_role=role)
     await callback.message.answer(
         f"🔐 Отправь API-ключ провайдера {role_label(role)} одним сообщением.\n"
-        "Я удалю входящее сообщение сразу после получения и сохраню ключ как зашифрованный "
-        "GitHub Actions Secret. Не отправляй ключ в групповой чат."
+        "Я удалю входящее сообщение сразу после получения и сохраню его как отдельный "
+        f"GitHub Actions Secret <code>{role_secret(role)}</code>. Не отправляй ключ в групповой чат.",
+        parse_mode=ParseMode.HTML,
     )
     await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("key:"))
+async def ask_for_api_key(callback: CallbackQuery, state: FSMContext) -> None:
+    _, role = callback.data.split(":", 1)
+    await begin_api_key_input(callback, state, role)
+
+
+@dp.callback_query(F.data.startswith("keyforce:"))
+async def force_ask_for_api_key(callback: CallbackQuery, state: FSMContext) -> None:
+    _, role = callback.data.split(":", 1)
+    await begin_api_key_input(callback, state, role, force=True)
 
 
 @dp.message(SetKeyState.waiting_for_key)
@@ -676,7 +755,14 @@ async def clear_api_key(callback: CallbackQuery) -> None:
         return
     try:
         delete_secret(role_secret(role))
-        await callback.answer("Ключ удалён")
+        remaining_secret = effective_secret_name(role)
+        if remaining_secret:
+            await callback.answer(
+                f"Удалён отдельный ключ. Продолжает действовать резервный {remaining_secret}.",
+                show_alert=True,
+            )
+        else:
+            await callback.answer("Ключ удалён")
     except Exception as exc:  # noqa: BLE001
         await callback.answer(f"Не удалось удалить: {type(exc).__name__}", show_alert=True)
 
