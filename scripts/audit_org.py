@@ -155,12 +155,14 @@ def list_repositories() -> list[dict[str, Any]]:
 
 def get_repo_context(repo: dict[str, Any]) -> tuple[list[str], str]:
     full_name = repo["full_name"]
+    owner = str((repo.get("owner") or {}).get("login") or "").casefold()
+    repo_session = personal_session if owner == PERSONAL_OWNER.casefold() else session
     branch = repo.get("default_branch") or "main"
     tree_url = (
         f"{API_URL}/repos/{quote(full_name, safe='/')}/git/trees/"
         f"{quote(branch, safe='')}?recursive=1"
     )
-    tree_data = gh_get(tree_url)
+    tree_data = gh_get(tree_url, api_session=repo_session)
     files = [
         item.get("path", "")
         for item in tree_data.get("tree", [])
@@ -172,7 +174,10 @@ def get_repo_context(repo: dict[str, Any]) -> tuple[list[str], str]:
     readme_text = ""
     if INCLUDE_README:
         try:
-            readme = gh_get(f"{API_URL}/repos/{quote(full_name, safe='/')}/readme")
+            readme = gh_get(
+                f"{API_URL}/repos/{quote(full_name, safe='/')}/readme",
+                api_session=repo_session,
+            )
             encoded = readme.get("content", "")
             if encoded:
                 readme_text = base64.b64decode(encoded).decode("utf-8", errors="replace")[:1800]
