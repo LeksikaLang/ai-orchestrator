@@ -137,5 +137,5 @@ The scheduled audit runs daily at 06:00 UTC. It can be enabled/disabled from Tel
 - README sharing is disabled by default. When enabled, the first 1,800 characters are sent to the selected third-party model provider.
 - Repository file paths and README text are treated as untrusted input by the audit prompt. The audit is a limited heuristic review, not a full source-code security scan.
 - The coding agent receives the full target repository after explicit approval. Treat its PR as untrusted until reviewed and tested.
-- The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned AIMonster catalog, checks that the target belongs to the configured organization, and never merges a PR.
+- The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned provider catalog, verifies targets against the matching organization/personal token, rejects private/fork/archived/empty repositories, and never merges a PR.
 - Never put a secret in a Telegram prompt, issue, commit, or PR description.
