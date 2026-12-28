@@ -314,17 +314,17 @@ def is_safe_source_path(path: str) -> bool:
 def redact_sensitive_content(content: str) -> str:
     """Redact common hard-coded credentials before sending public code to an LLM."""
     content = re.sub(
-        r"-----BEGIN [^-]*PRIVATE KEY-----[\\s\\S]*?-----END [^-]*PRIVATE KEY-----",
+        r"-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----",
         "[private key redacted]",
         content,
         flags=re.IGNORECASE,
     )
     content = re.sub(
-        r'(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password|secret|authorization)(\\s*[:=]\\s*)("[^"\\n]{8,}"|\\x27[^\\x27\\n]{8,}\\x27)',
-        r'\\1\\2"<redacted>"',
+        r'(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password|secret|authorization)(\s*[:=]\s*)("[^"\n]{8,}"|\x27[^\x27\n]{8,}\x27)',
+        r'\1\2"<redacted>"',
         content,
     )
-    content = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]{16,}", "Bearer <redacted>", content)
-    content = re.sub(r"\\bAIza[0-9A-Za-z_-]{30,}\\b", "<redacted-google-api-key>", content)
-    content = re.sub(r"\\bgh[pousr]_[A-Za-z0-9_]{20,}\\b", "<redacted-github-token>", content)
+    content = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{16,}", "Bearer <redacted>", content)
+    content = re.sub(r"\bAIza[0-9A-Za-z_-]{30,}\b", "<redacted-google-api-key>", content)
+    content = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b", "<redacted-github-token>", content)
     return content
