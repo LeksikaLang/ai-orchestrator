@@ -338,7 +338,7 @@ def main() -> None:
             time.sleep(DELAY_SECONDS)
 
     summary = (
-        f"✅ Аудит организации {html.escape(ORG_NAME)} завершён.\n"
+        f"✅ Аудит {html.escape(ORG_NAME)} + {html.escape(PERSONAL_OWNER)} завершён.\n"
         f"Карточек отправлено: {sent}\n"
         f"Ошибок: {failed}\n"
         f"Проверено репозиториев: {len(repos)}"
