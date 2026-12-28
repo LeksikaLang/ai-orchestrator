@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+import requests
+
 try:
     from scripts.provider_catalog import get_provider, get_model, provider_base_url
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
@@ -38,21 +40,63 @@ def main() -> None:
     if not isinstance(payload, dict):
         fail("client_payload must be an object")
 
-    org_name = os.environ.get("ORG_NAME", "leksikalang").strip().casefold()
+    org_name = os.environ.get("ORG_NAME", "leksikalang").strip()
+    personal_owner = os.environ.get("PERSONAL_OWNER", "zmlsaggg").strip()
+    api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repository = str(payload.get("repo", "")).strip()
     if not REPO_RE.fullmatch(repository):
         fail("Invalid target repository name")
     owner, repo_name = repository.split("/", 1)
-    if owner.casefold() != org_name:
-        fail("Target repository is outside the configured organization")
+
+    if owner.casefold() == org_name.casefold():
+        token = os.environ.get("GH_PAT", "").strip()
+        token_kind = "org"
+    elif owner.casefold() == personal_owner.casefold():
+        token = os.environ.get("GH_PERSONAL_PAT", "").strip()
+        token_kind = "personal"
+    else:
+        fail("Target repository is outside the configured organization and personal account")
+
+    if not token:
+        fail(f"Missing GitHub token for {token_kind} repository")
 
     ignored = {
         item.strip().casefold()
         for item in os.environ.get("IGNORED_REPOS", "ai-orchestrator,.github").split(",")
         if item.strip()
     }
-    if repo_name.casefold() in ignored:
+    if repo_name.casefold() in ignored or repository.casefold() in ignored:
         fail("Target repository is on the ignored list")
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
+    }
+    try:
+        response = requests.get(
+            f"{api_url}/repos/{owner}/{repo_name}",
+            headers=headers,
+            timeout=30,
+        )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        fail(f"Could not verify target repository using the {token_kind} token: {type(exc).__name__}")
+
+    repo_data = response.json()
+    if str(repo_data.get("full_name", "")).casefold() != repository.casefold():
+        fail("GitHub returned a different target repository")
+    if repo_data.get("private") is not False:
+        fail("Private repositories are outside the audit and coding scope")
+    if repo_data.get("fork") or repo_data.get("archived"):
+        fail("Forks and archived repositories are outside the audit and coding scope")
+    try:
+        repo_size = int(repo_data.get("size") or 0)
+    except (TypeError, ValueError):
+        repo_size = 0
+    if repo_size <= 0:
+        fail("Empty repositories are outside the audit and coding scope")
 
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not 20 <= len(prompt.strip()) <= 12000:
@@ -91,6 +135,7 @@ def main() -> None:
 
     values = {
         "target_repo": repository,
+        "target_token_kind": token_kind,
         "provider_slug": provider_slug,
         "provider_name": str(provider.get("name", provider_slug))[:100],
         "model_id": model_id,
@@ -103,8 +148,8 @@ def main() -> None:
             output.write(f"{key}={value}\n")
 
     print(
-        f"Validated {repository} with provider {provider_slug} / {model_id}. "
-        "No credentials were read from the event payload."
+        f"Validated public non-empty repository {repository} with {token_kind} token "
+        f"and provider {provider_slug} / {model_id}. No credentials were read from the event payload."
     )
 
 
