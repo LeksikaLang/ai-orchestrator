@@ -1,0 +1,285 @@
+"""Evidence selection and quality gates for repository audit recommendations.
+
+Only public source files selected by path heuristics are sent to the audit model.
+Recommendations must cite one of those exact files and pass deterministic checks.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import PurePosixPath
+from typing import Any
+
+SAFE_EXTENSIONS = {
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+    ".html", ".htm", ".css", ".scss", ".sass", ".vue", ".svelte",
+    ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
+    ".md", ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".fs",
+    ".php", ".rb", ".swift", ".dart", ".sql", ".sh", ".bat", ".ps1",
+    ".xml", ".gradle", ".properties",
+}
+EXCLUDED_DIRS = {
+    ".git", ".github-cache", ".venv", "venv", "node_modules", "vendor",
+    "dist", "build", "coverage", "__pycache__", ".next", ".nuxt",
+    "out", "target", "generated", "third_party", "third-party",
+}
+EXCLUDED_NAMES = {
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb",
+    "poetry.lock", "pipfile.lock", "cargo.lock", "composer.lock",
+    "gemfile.lock", "go.sum", "uv.lock",
+}
+SENSITIVE_PATH = re.compile(
+    r"(^|/)(\.env(?:\.|$)|.*secret.*|.*credential.*|.*password.*|"
+    r".*private[-_]?key.*|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|"
+    r".*\.pem$|.*\.p12$|.*\.pfx$|.*\.jks$|.*\.keystore$)",
+    re.IGNORECASE,
+)
+GENERIC_PHRASES = (
+    "добавьте в репозиторий базовый",
+    "добавить базовый функционал",
+    "базовую структуру проекта",
+    "добавить основной функционал",
+    "улучшить код",
+    "улучшить структуру",
+    "сделать проект лучше",
+    "провести рефакторинг",
+    "добавить полезные функции",
+    "add basic functionality",
+    "add basic structure",
+    "improve the code",
+    "refactor the project",
+)
+INCOMPLETE_ENDINGS = {
+    "и", "или", "для", "с", "со", "в", "во", "на", "к", "ко", "по",
+    "из", "от", "до", "при", "чтобы", "который", "которая", "которые",
+    "базовый", "базовая", "основной", "основная", "например",
+}
+
+
+def is_safe_source_path(path: str) -> bool:
+    """Reject secrets, generated/vendor directories, locks and non-text assets."""
+    normalized = path.replace("\\", "/").lstrip("./")
+    if not normalized or normalized.startswith("/") or SENSITIVE_PATH.search(normalized):
+        return False
+    parts = [part.casefold() for part in PurePosixPath(normalized).parts]
+    if any(part in EXCLUDED_DIRS for part in parts):
+        return False
+    name = parts[-1]
+    if name in EXCLUDED_NAMES or name.endswith((".min.js", ".min.css", ".map")):
+        return False
+    suffix = PurePosixPath(name).suffix.casefold()
+    return suffix in SAFE_EXTENSIONS
+
+
+def _path_score(path: str) -> tuple[int, str]:
+    normalized = path.replace("\\", "/")
+    pure = PurePosixPath(normalized)
+    name = pure.name.casefold()
+    suffix = pure.suffix.casefold()
+    parts = [part.casefold() for part in pure.parts]
+    score = 0
+
+    # Main application and entry points are the most valuable audit evidence.
+    if name in {
+        "index.html", "main.py", "app.py", "server.py", "bot.py",
+        "main.ts", "main.tsx", "main.js", "app.ts", "app.tsx", "app.js",
+        "index.ts", "index.tsx", "index.js", "server.ts", "server.js",
+        "program.cs", "main.go", "main.rs",
+    }:
+        score += 100
+    if name in {
+        "package.json", "pyproject.toml", "requirements.txt", "go.mod",
+        "cargo.toml", "pom.xml", "build.gradle", "composer.json",
+        "gemfile", "makefile", "dockerfile",
+    }:
+        score += 85
+    if "test" in name or "spec" in name or "tests" in parts or "__tests__" in parts:
+        score += 55
+    if any(part in {"src", "app", "server", "api", "lib", "scripts"} for part in parts):
+        score += 30
+    if ".github" in parts and suffix in {".yml", ".yaml"}:
+        score += 45
+    if suffix in {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".cs"}:
+        score += 20
+    if len(parts) == 1:
+        score += 8
+    # Prefer smaller, focused files; path is a stable tiebreaker.
+    return score, normalized
+
+
+def select_source_paths(paths: list[str], max_files: int = 6) -> list[str]:
+    """Select high-signal source/config/test files without reading the whole repo."""
+    candidates = {path for path in paths if is_safe_source_path(path)}
+    ranked = sorted(candidates, key=lambda p: (-_path_score(p)[0], _path_score(p)[1]))
+    return ranked[: max(1, min(int(max_files), 12))]
+
+
+def _numbered_excerpt(text: str, max_chars: int, first_line: int = 1) -> str:
+    lines = text.splitlines()
+    numbered = [f"{first_line + index:05d} | {line}" for index, line in enumerate(lines)]
+    rendered = "\n".join(numbered)
+    if len(rendered) <= max_chars:
+        return rendered
+
+    # Retain both the beginning (entry points/contracts) and the end (handlers/export paths).
+    head_budget = int(max_chars * 0.68)
+    tail_budget = max_chars - head_budget - 48
+    head = rendered[:head_budget].rsplit("\n", 1)[0]
+    tail = rendered[-tail_budget:].split("\n", 1)[-1]
+    return head + "\n... [excerpt truncated; omitted middle section] ...\n" + tail
+
+
+def extract_source_excerpt(path: str, content: str, max_chars: int = 9000) -> str:
+    """Keep useful source rather than spending the context budget on HTML/CSS chrome."""
+    if not is_safe_source_path(path):
+        return ""
+
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    suffix = PurePosixPath(path).suffix.casefold()
+
+    if suffix in {".html", ".htm", ".vue", ".svelte"}:
+        script_matches = list(re.finditer(
+            r"<script\b[^>]*>([\s\S]*?)</script\s*>",
+            normalized,
+            flags=re.IGNORECASE,
+        ))
+        if script_matches:
+            chunks: list[str] = []
+            remaining = max_chars
+            for index, match in enumerate(script_matches, start=1):
+                body = match.group(1).strip()
+                if not body or remaining <= 500:
+                    continue
+                start_line = normalized.count("\n", 0, match.start(1)) + 1
+                header = f"[script block {index}; source line {start_line}]\n"
+                excerpt = _numbered_excerpt(body, max(500, remaining - len(header)), start_line)
+                chunk = header + excerpt
+                chunks.append(chunk)
+                remaining -= len(chunk) + 2
+            selected = "\n\n".join(chunks)
+            if selected:
+                return selected[:max_chars]
+
+    return _numbered_excerpt(normalized, max_chars)
+
+
+def _decode_json(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^\`\`\`(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*\`\`\`$", "", text)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("model did not return a JSON object")
+        payload = json.loads(text[start : end + 1])
+    if not isinstance(payload, dict):
+        raise ValueError("model response is not a JSON object")
+    return payload
+
+
+def _text(payload: dict[str, Any], key: str, minimum: int, maximum: int) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"missing text field: {key}")
+    value = re.sub(r"\s+", " ", value).strip()
+    if not minimum <= len(value) <= maximum:
+        raise ValueError(f"invalid length for {key}")
+    return value
+
+
+def _has_incomplete_ending(value: str) -> bool:
+    words = re.findall(r"[\w-]+", value.casefold())
+    return bool(words and words[-1] in INCOMPLETE_ENDINGS)
+
+
+def validate_recommendation(
+    raw: str,
+    allowed_source_paths: set[str],
+    min_confidence: float = 0.72,
+) -> tuple[dict[str, Any] | None, str]:
+    """Return a recommendation only when it is complete, specific and evidence-backed."""
+    try:
+        payload = _decode_json(raw)
+    except (ValueError, json.JSONDecodeError) as exc:
+        return None, str(exc)
+
+    status = str(payload.get("status", "recommendation")).strip().casefold()
+    if status == "skip":
+        reason = payload.get("reason")
+        reason = re.sub(r"\s+", " ", str(reason or "insufficient evidence")).strip()
+        return None, f"model skipped: {reason[:240]}"
+
+    try:
+        title = _text(payload, "title", 8, 110)
+        problem = _text(payload, "problem", 35, 650)
+        change = _text(payload, "change", 35, 650)
+        verification = _text(payload, "verification", 12, 300)
+        confidence = float(payload.get("confidence"))
+    except (TypeError, ValueError) as exc:
+        return None, str(exc)
+
+    if not 0.0 <= confidence <= 1.0:
+        return None, "confidence must be between 0 and 1"
+    if confidence < min_confidence:
+        return None, f"confidence below threshold ({confidence:.2f} < {min_confidence:.2f})"
+
+    combined = " ".join((title, problem, change)).casefold()
+    if any(phrase in combined for phrase in GENERIC_PHRASES):
+        return None, "generic or template recommendation"
+    for field_name, value in (
+        ("title", title), ("problem", problem), ("change", change),
+        ("verification", verification),
+    ):
+        if _has_incomplete_ending(value):
+            return None, f"incomplete {field_name} field"
+
+    evidence = payload.get("evidence")
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 3:
+        return None, "recommendation must cite 1–3 evidence files"
+
+    cleaned_evidence: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in evidence:
+        if not isinstance(item, dict):
+            return None, "invalid evidence item"
+        path = str(item.get("path") or "").strip()
+        detail = re.sub(r"\s+", " ", str(item.get("detail") or "")).strip()
+        if path not in allowed_source_paths:
+            return None, f"evidence path was not supplied to the model: {path[:120]}"
+        if path in seen:
+            continue
+        if not 15 <= len(detail) <= 350:
+            return None, f"evidence detail is too short or too long for {path}"
+        seen.add(path)
+        cleaned_evidence.append({"path": path, "detail": detail})
+
+    if not cleaned_evidence:
+        return None, "no valid evidence remained"
+
+    return {
+        "title": title,
+        "problem": problem,
+        "evidence": cleaned_evidence,
+        "change": change,
+        "verification": verification,
+        "confidence": confidence,
+    }, ""
+
+
+def render_recommendation(recommendation: dict[str, Any]) -> str:
+    evidence = "\n".join(
+        f"• <code>{item['path']}</code> — {item['detail']}"
+        for item in recommendation["evidence"]
+    )
+    return (
+        f"🎯 {recommendation['title']}\n\n"
+        f"⚠️ Проблема: {recommendation['problem']}\n\n"
+        f"🔎 Подтверждение:\n{evidence}\n\n"
+        f"🛠 Предлагаемое изменение: {recommendation['change']}\n\n"
+        f"✅ Проверка: {recommendation['verification']}\n"
+        f"Уверенность модели: {round(recommendation['confidence'] * 100)}%"
+    )
