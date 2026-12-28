@@ -313,7 +313,12 @@ def is_safe_source_path(path: str) -> bool:
 
 def redact_sensitive_content(content: str) -> str:
     """Redact common hard-coded credentials before sending public code to an LLM."""
-    content = PRIVATE_KEY_BLOCK.sub("[private key redacted]", content)
+    content = re.sub(
+        r"-----BEGIN [^-]*PRIVATE KEY-----[\\s\\S]*?-----END [^-]*PRIVATE KEY-----",
+        "[private key redacted]",
+        content,
+        flags=re.IGNORECASE,
+    )
     content = re.sub(
         r'(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password|secret|authorization)(\\s*[:=]\\s*)("[^"\\n]{8,}"|\\x27[^\\x27\\n]{8,}\\x27)',
         r'\\1\\2"<redacted>"',
