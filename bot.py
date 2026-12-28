@@ -34,6 +34,7 @@ ORCHESTRATOR_REPO = os.environ.get(
     "ORCHESTRATOR_REPO", "LeksikaLang/ai-orchestrator"
 ).strip()
 ORG_NAME = os.environ.get("ORG_NAME", "leksikalang").strip().lower()
+PERSONAL_OWNER = os.environ.get("PERSONAL_OWNER", "zmlsaggg").strip().lower()
 API_URL = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 GH_HEADERS = {
     "Authorization": f"Bearer {GH_PAT}",
@@ -198,8 +199,11 @@ def parse_card(text: str) -> tuple[str, str]:
         raise ValueError("Не удалось определить репозиторий из карточки аудита.")
     repository = match.group(1)
     owner, _name = repository.split("/", 1)
-    if owner.casefold() != ORG_NAME.casefold():
-        raise ValueError(f"Разрешены только репозитории организации {ORG_NAME}.")
+    allowed_owners = {ORG_NAME.casefold(), PERSONAL_OWNER.casefold()}
+    if owner.casefold() not in allowed_owners:
+        raise ValueError(
+            f"Разрешены только репозитории {ORG_NAME} и {PERSONAL_OWNER}."
+        )
 
     marker = "🧠 Аудит "
     if marker in text:
@@ -371,34 +375,78 @@ def status_text() -> str:
         f"Ключ: {current_api_status('c', secret_names)}\n\n"
         f"<b>Автоаудит:</b> {'включён' if schedule else 'выключен'}\n"
         f"<b>README в Gemini/LLM:</b> {'включён' if readme else 'выключен'}\n"
-        f"<b>Исключения:</b> <code>{html.escape(ignored or '—')}</code>\n\n"
+        f"<b>Исключения:</b> <code>{html.escape(ignored or '—')}</code>\n"
+        f"<b>Источники:</b> {html.escape(ORG_NAME)} + {html.escape(PERSONAL_OWNER)}; только публичные непустые репозитории.\n\n"
         f"Каталог AIMonster: {len(providers)} совместимых провайдеров / {model_count} chat-моделей."
     )
 
 
+def _public_nonempty_repo(repo: dict[str, Any]) -> bool:
+    try:
+        size = int(repo.get("size") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (
+        repo.get("private") is False
+        and not repo.get("fork")
+        and not repo.get("archived")
+        and size > 0
+    )
+
+
 def fetch_org_repositories() -> list[dict[str, Any]]:
+    """Return the exact public/non-empty scope shown by the audit workflow."""
     repos: list[dict[str, Any]] = []
+
+    # Organization repositories use the organization Fine-grained PAT.
     page = 1
     while True:
         response = requests.get(
             f"{API_URL}/orgs/{ORG_NAME}/repos",
             headers=GH_HEADERS,
-            params={"type": "all", "per_page": 100, "page": page},
+            params={"type": "public", "sort": "updated", "per_page": 100, "page": page},
             timeout=30,
         )
         response.raise_for_status()
         batch = response.json()
         if not batch:
             break
-        repos.extend(batch)
+        repos.extend(repo for repo in batch if _public_nonempty_repo(repo))
         if len(batch) < 100:
             break
         page += 1
-    repos = [
-        repo for repo in repos
-        if not repo.get("fork") and not repo.get("archived")
-    ]
-    return sorted(repos, key=lambda repo: repo.get("name", "").casefold())
+
+    # Personal repositories are public by definition on this user endpoint;
+    # no local copy of GH_PERSONAL_PAT is needed just to display public names.
+    page = 1
+    while True:
+        response = requests.get(
+            f"{API_URL}/users/{PERSONAL_OWNER}/repos",
+            params={"type": "owner", "sort": "updated", "per_page": 100, "page": page},
+            timeout=30,
+        )
+        response.raise_for_status()
+        batch = response.json()
+        if not batch:
+            break
+        repos.extend(
+            repo for repo in batch
+            if str((repo.get("owner") or {}).get("login") or "").casefold() == PERSONAL_OWNER
+            and _public_nonempty_repo(repo)
+        )
+        if len(batch) < 100:
+            break
+        page += 1
+
+    unique = {
+        str(repo.get("full_name") or "").casefold(): repo
+        for repo in repos
+        if repo.get("full_name")
+    }
+    return sorted(
+        unique.values(),
+        key=lambda repo: str(repo.get("full_name", "")).casefold(),
+    )
 
 
 def ignored_page_keyboard(page: int) -> InlineKeyboardMarkup:
@@ -413,9 +461,12 @@ def ignored_page_keyboard(page: int) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for index, repo in enumerate(repos[start:start + page_size], start=start):
         name = repo.get("name", "unknown")
-        marker = "🚫" if name.casefold() in ignored else "✅"
+        full_name = repo.get("full_name", name)
+        marker = "🚫" if (
+            name.casefold() in ignored or full_name.casefold() in ignored
+        ) else "✅"
         rows.append([InlineKeyboardButton(
-            text=f"{marker} {name}"[:60],
+            text=f"{marker} {full_name}"[:60],
             callback_data=f"ignore:{index}",
         )])
     nav: list[InlineKeyboardButton] = []
@@ -802,9 +853,9 @@ async def show_ignored_page(callback: CallbackQuery) -> None:
     try:
         if callback.message:
             await callback.message.edit_text(
-                "📁 <b>Репозитории организации</b>\n"
+                "📁 <b>Репозитории организации и личного аккаунта</b>\n"
                 "Нажми на репозиторий, чтобы включить или исключить его из аудита. "
-                "Форки и архивы всё равно пропускаются.",
+                "Приватные, форки, архивы и пустые репозитории не показываются.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=ignored_page_keyboard(page),
             )
@@ -821,18 +872,24 @@ async def toggle_ignored_repo(callback: CallbackQuery) -> None:
     try:
         index = int(callback.data.split(":", 1)[1])
         repos = fetch_org_repositories()
-        name = repos[index]["name"]
+        selected = repos[index]
+        name = selected["name"]
+        full_name = selected["full_name"]
         ignored = {
             item.strip()
             for item in get_variable("IGNORED_REPOS", "ai-orchestrator,.github").split(",")
             if item.strip()
         }
-        existing = {item.casefold(): item for item in ignored}
-        if name.casefold() in existing:
+        ignored_folded = {item.casefold() for item in ignored}
+        if full_name.casefold() in ignored_folded:
+            ignored = {item for item in ignored if item.casefold() != full_name.casefold()}
+            state_text = "включён в аудит"
+        elif name.casefold() in ignored_folded:
+            # Remove legacy name-only entries created by older bot versions.
             ignored = {item for item in ignored if item.casefold() != name.casefold()}
             state_text = "включён в аудит"
         else:
-            ignored.add(name)
+            ignored.add(full_name)
             state_text = "исключён из аудита"
         set_variable("IGNORED_REPOS", ",".join(sorted(ignored, key=str.casefold)))
         await callback.answer(f"{name}: {state_text}")

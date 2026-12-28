@@ -2,7 +2,7 @@
 
 Русская инструкция: [README_RU.md](README_RU.md).
 
-Telegram-first control panel for automated technical audits of the `LeksikaLang` GitHub organization.
+Telegram-first control panel for automated technical audits of public, non-empty repositories in the `LeksikaLang` organization and the `zmlsaggg` personal account.
 
 The project combines GitHub Actions, a Telegram bot, and Aider. The bot controls provider/model selection and audit settings using inline buttons. GitHub Actions performs scheduled or manual audits and opens a separate Pull Request only after an explicit Telegram approval.
 
@@ -10,8 +10,8 @@ The project combines GitHub Actions, a Telegram bot, and Aider. The bot controls
 
 ## What it does
 
-- Audits public and private repositories visible to the GitHub token in the organization.
-- Skips forks, archived repositories, and repositories excluded in Telegram.
+- Audits public, non-empty repositories from both `LeksikaLang` and `zmlsaggg`.
+- Always skips private repositories, forks, archived repositories, empty repositories, and repositories excluded in Telegram, even when the personal PAT has access to all repositories.
 - Sends one recommendation card per repository to Telegram.
 - Supports **Run**, **Reject**, and **Add instructions** actions on audit cards.
 - Lets the owner choose separate providers and models for audit and coding.
@@ -55,24 +55,28 @@ Create a **public** organization repository named `ai-orchestrator` and upload t
 
 ### Fine-grained Personal Access Token
 
-Create a Fine-grained PAT with resource owner `LeksikaLang`.
+Create two Fine-grained PATs:
 
-Repository access:
-- Select `ai-orchestrator`.
-- Select every organization repository the orchestrator is allowed to audit or modify.
+1. `GH_PAT`, resource owner `LeksikaLang`:
+   - Include `ai-orchestrator` and the organization repositories the orchestrator may work on.
+   - On `ai-orchestrator`: **Contents — Read and write**, **Secrets — Read and write**, **Variables — Read and write**.
+   - On target repositories: **Contents — Read and write**, **Pull requests — Read and write**, **Metadata — Read**.
 
-Permissions:
-- On `ai-orchestrator`: **Contents — Read and write** (repository dispatch); **Secrets — Read and write** (encrypted API keys); **Variables — Read and write** (Telegram settings).
-- On target repositories: **Contents — Read and write**; **Pull requests — Read and write**; **Metadata — Read**.
+2. `GH_PERSONAL_PAT`, resource owner `zmlsaggg`:
+   - Repository access may be set to **All repositories**.
+   - The workflow nevertheless requests and audits **public repositories only**. Private repositories are filtered at the API boundary and checked again before any approved coding task.
+   - For audits only: **Metadata — Read** and **Contents — Read** are sufficient.
+   - To let approved fixes open PRs: **Contents — Read and write** and **Pull requests — Read and write** are required, plus **Metadata — Read**.
 
-GitHub exposes repository Secrets and Variables as separate fine-grained token permissions; selecting only the general Actions permission is not sufficient for the bot's secret/variable API calls. The organization may require an administrator to approve the token. Do not grant unrelated personal repositories.
+GitHub exposes repository Secrets and Variables as separate fine-grained token permissions; selecting only the general Actions permission is not sufficient for the bot's secret/variable API calls. The organization may require an administrator to approve the organization token.
 
 ### Actions Secrets
 
 Open `ai-orchestrator → Settings → Secrets and variables → Actions → Secrets`.
 
 Required:
-- `GH_PAT` — the Fine-grained PAT described above.
+- `GH_PAT` — the `LeksikaLang` Fine-grained PAT.
+- `GH_PERSONAL_PAT` — the `zmlsaggg` Fine-grained PAT.
 - `TG_BOT_TOKEN` — token from Telegram BotFather.
 - `TG_CHAT_ID` — destination private chat or group ID where audit cards should be sent.
 
@@ -88,6 +92,7 @@ Open `ai-orchestrator → Settings → Secrets and variables → Actions → Var
 
 Bootstrap these:
 - `ORG_NAME` = `leksikalang`
+- `PERSONAL_OWNER` = `zmlsaggg` (optional; this is the default)
 - `IGNORED_REPOS` = `ai-orchestrator,.github`
 
 The Telegram bot creates/updates provider settings automatically. It uses:
@@ -132,5 +137,5 @@ The scheduled audit runs daily at 06:00 UTC. It can be enabled/disabled from Tel
 - README sharing is disabled by default. When enabled, the first 1,800 characters are sent to the selected third-party model provider.
 - Repository file paths and README text are treated as untrusted input by the audit prompt. The audit is a limited heuristic review, not a full source-code security scan.
 - The coding agent receives the full target repository after explicit approval. Treat its PR as untrusted until reviewed and tested.
-- The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned AIMonster catalog, checks that the target belongs to the configured organization, and never merges a PR.
+- The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned provider catalog, verifies targets against the matching organization/personal token, rejects private/fork/archived/empty repositories, and never merges a PR.
 - Never put a secret in a Telegram prompt, issue, commit, or PR description.

@@ -1,6 +1,6 @@
 # AI Org Orchestrator — управление через Telegram
 
-Оркестратор для организации `LeksikaLang`: GitHub Actions проводит автоматический аудит репозиториев, Telegram показывает рекомендации и управляет запуском исправлений, Aider создаёт изменения в отдельной ветке и открывает Pull Request.
+Оркестратор для `LeksikaLang` и личного аккаунта `zmlsaggg`: GitHub Actions проводит аудит публичных непустых репозиториев, Telegram показывает рекомендации и управляет запуском исправлений, Aider создаёт изменения в отдельной ветке и открывает Pull Request.
 
 **Автоматического слияния нет.** Каждый PR нужно проверить и смержить вручную.
 
@@ -12,7 +12,8 @@
 - Добавить или удалить API-ключи провайдеров — они шифруются и сохраняются в GitHub Actions Secrets.
 - Включить или выключить ежедневный аудит.
 - Включить или выключить передачу короткого фрагмента README модели.
-- Включать и исключать репозитории из аудита.
+- Включать и исключать репозитории организации и личного аккаунта из аудита.
+- Приватные репозитории, форки, архивы и пустые репозитории автоматически пропускаются — даже если PAT имеет доступ ко всем репозиториям.
 - В карточке аудита: выполнить рекомендацию, отклонить её или добавить свои указания.
 
 Команды бота: `/start`, `/menu`, `/status`, `/id`, `/help`.
@@ -31,7 +32,8 @@
 `Settings → Secrets and variables → Actions`.
 
 **Secrets:**
-- `GH_PAT` — Fine-grained Personal Access Token.
+- `GH_PAT` — Fine-grained PAT владельца `LeksikaLang`.
+- `GH_PERSONAL_PAT` — Fine-grained PAT владельца `zmlsaggg`; можно выбрать `All repositories`, но аудит всё равно пропускает приватные репозитории.
 - `TG_BOT_TOKEN` — токен от BotFather.
 - `TG_CHAT_ID` — ID чата для карточек аудита.
 
@@ -41,31 +43,34 @@
 
 **Variables** (добавить один раз вручную):
 - `ORG_NAME` = `leksikalang`
+- `PERSONAL_OWNER` = `zmlsaggg` (необязательно, это значение по умолчанию)
 - `IGNORED_REPOS` = `ai-orchestrator,.github`
 
 Остальные параметры выбираются через Telegram.
 
 ### Права Fine-grained PAT
 
-Resource owner: `LeksikaLang`.
+Создай два токена:
 
-Для `ai-orchestrator`:
-- Contents — Read and write.
-- Secrets — Read and write.
-- Variables — Read and write.
+**1. GH_PAT**
+- Resource owner: `LeksikaLang`.
+- Для `ai-orchestrator`: Contents — Read and write; Secrets — Read and write; Variables — Read and write.
+- Для целевых репозиториев организации: Contents — Read and write; Pull requests — Read and write; Metadata — Read.
 
-Для целевых репозиториев:
-- Contents — Read and write.
-- Pull requests — Read and write.
-- Metadata — Read.
+**2. GH_PERSONAL_PAT**
+- Resource owner: `zmlsaggg`.
+- Repository access: можно выбрать `All repositories`.
+- Даже с таким доступом код намеренно запрашивает только публичные репозитории и повторно отклоняет приватные перед запуском кодового агента.
+- Для аудита достаточно Metadata — Read и Contents — Read.
+- Чтобы бот мог создавать PR в личных репозиториях: Contents — Read and write и Pull requests — Read and write, плюс Metadata — Read.
 
-Организация может потребовать одобрение токена администратором. Не открывай токену доступ к личным репозиториям без необходимости.
+Токен для личного аккаунта используется только GitHub Actions. Локальному Telegram-боту отдельный PAT не нужен: названия публичных личных репозиториев он получает через публичный API GitHub.
 
 ## Запуск Telegram-бота на Windows
 
 1. Распакуй проект или клонируй `ai-orchestrator`.
 2. Скопируй `.env.example` в `.env`.
-3. В `.env` заполни `TG_BOT_TOKEN`, `GH_PAT`, `ORCHESTRATOR_REPO=LeksikaLang/ai-orchestrator`, `ORG_NAME=leksikalang`.
+3. В `.env` заполни `TG_BOT_TOKEN`, `GH_PAT`, `ORCHESTRATOR_REPO=LeksikaLang/ai-orchestrator`, `ORG_NAME=leksikalang`, `PERSONAL_OWNER=zmlsaggg`. `GH_PERSONAL_PAT` локально не нужен.
 4. Запусти `start_bot.bat`.
 5. Напиши боту `/id`, скопируй **Telegram user ID** в `TELEGRAM_ALLOWED_USER_IDS` файла `.env` и перезапусти бота.
 6. Нажми `/start`, выбери провайдеры/модели и добавь ключи отдельными кнопками.

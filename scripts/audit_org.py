@@ -19,7 +19,9 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
     from provider_catalog import get_provider, get_model, provider_base_url
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
+PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
 GH_PAT = os.environ["GH_PAT"]
+GH_PERSONAL_PAT = os.getenv("GH_PERSONAL_PAT", "").strip()
 TG_TOKEN = os.environ["TG_BOT_TOKEN"]
 TG_CHAT_ID = os.environ["TG_CHAT_ID"]
 API_URL = os.getenv("GITHUB_API_URL", "https://api.github.com").rstrip("/")
@@ -41,30 +43,64 @@ IGNORED_REPOS = {
 }
 
 GH_HEADERS = {
-    "Authorization": f"Bearer {GH_PAT}",
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
 }
 session = requests.Session()
-session.headers.update(GH_HEADERS)
+session.headers.update({**GH_HEADERS, "Authorization": f"Bearer {GH_PAT}"})
+personal_session = requests.Session()
+if GH_PERSONAL_PAT:
+    personal_session.headers.update({
+        **GH_HEADERS,
+        "Authorization": f"Bearer {GH_PERSONAL_PAT}",
+    })
 
 
-def gh_get(url: str, *, params: dict[str, Any] | None = None) -> Any:
-    response = session.get(url, params=params, timeout=30)
+def gh_get(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    api_session: requests.Session | None = None,
+) -> Any:
+    response = (api_session or session).get(url, params=params, timeout=30)
     if response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0":
         raise RuntimeError("GitHub API rate limit reached")
     response.raise_for_status()
     return response.json()
 
 
-def list_repositories() -> list[dict[str, Any]]:
+def _is_auditable(repo: dict[str, Any]) -> bool:
+    """Fail closed: only public, non-empty, non-fork, non-archived repositories."""
+    try:
+        size = int(repo.get("size") or 0)
+    except (TypeError, ValueError):
+        return False
+
+    full_name = str(repo.get("full_name") or "").casefold()
+    name = str(repo.get("name") or "").casefold()
+    return (
+        repo.get("private") is False
+        and not repo.get("fork")
+        and not repo.get("archived")
+        and size > 0
+        and full_name not in IGNORED_REPOS
+        and name not in IGNORED_REPOS
+    )
+
+
+def _fetch_pages(
+    url: str,
+    params: dict[str, Any],
+    api_session: requests.Session,
+) -> list[dict[str, Any]]:
     repos: list[dict[str, Any]] = []
     page = 1
     while len(repos) < MAX_REPOS:
         batch = gh_get(
-            f"{API_URL}/orgs/{quote(ORG_NAME, safe='')}/repos",
-            params={"type": "all", "per_page": 100, "page": page, "sort": "updated"},
+            url,
+            params={**params, "per_page": 100, "page": page},
+            api_session=api_session,
         )
         if not isinstance(batch, list) or not batch:
             break
@@ -72,22 +108,61 @@ def list_repositories() -> list[dict[str, Any]]:
         if len(batch) < 100:
             break
         page += 1
-    return [
-        repo for repo in repos
-        if not repo.get("fork")
-        and not repo.get("archived")
-        and repo.get("name", "").casefold() not in IGNORED_REPOS
-    ][:MAX_REPOS]
+    return repos
+
+
+def list_repositories() -> list[dict[str, Any]]:
+    if not GH_PERSONAL_PAT:
+        raise RuntimeError("GH_PERSONAL_PAT is required to audit personal public repositories")
+
+    organization_repos = _fetch_pages(
+        f"{API_URL}/orgs/{quote(ORG_NAME, safe='')}/repos",
+        {"type": "public", "sort": "updated"},
+        session,
+    )
+
+    # Confirm that the personal token really belongs to the configured account.
+    identity = gh_get(f"{API_URL}/user", api_session=personal_session)
+    actual_owner = str(identity.get("login") or "").casefold()
+    if actual_owner != PERSONAL_OWNER.casefold():
+        raise RuntimeError(
+            f"GH_PERSONAL_PAT account mismatch: expected {PERSONAL_OWNER}, received {actual_owner or 'unknown'}"
+        )
+
+    personal_repos = _fetch_pages(
+        f"{API_URL}/user/repos",
+        {"visibility": "public", "affiliation": "owner", "sort": "updated"},
+        personal_session,
+    )
+    personal_repos = [
+        repo for repo in personal_repos
+        if str((repo.get("owner") or {}).get("login") or "").casefold()
+        == PERSONAL_OWNER.casefold()
+    ]
+
+    unique: dict[str, dict[str, Any]] = {}
+    for repo in organization_repos + personal_repos:
+        full_name = str(repo.get("full_name") or "").casefold()
+        if full_name and _is_auditable(repo):
+            unique[full_name] = repo
+
+    return sorted(
+        unique.values(),
+        key=lambda repo: (str(repo.get("updated_at") or ""), str(repo.get("full_name") or "")),
+        reverse=True,
+    )[:MAX_REPOS]
 
 
 def get_repo_context(repo: dict[str, Any]) -> tuple[list[str], str]:
     full_name = repo["full_name"]
+    owner = str((repo.get("owner") or {}).get("login") or "").casefold()
+    repo_session = personal_session if owner == PERSONAL_OWNER.casefold() else session
     branch = repo.get("default_branch") or "main"
     tree_url = (
         f"{API_URL}/repos/{quote(full_name, safe='/')}/git/trees/"
         f"{quote(branch, safe='')}?recursive=1"
     )
-    tree_data = gh_get(tree_url)
+    tree_data = gh_get(tree_url, api_session=repo_session)
     files = [
         item.get("path", "")
         for item in tree_data.get("tree", [])
@@ -99,7 +174,10 @@ def get_repo_context(repo: dict[str, Any]) -> tuple[list[str], str]:
     readme_text = ""
     if INCLUDE_README:
         try:
-            readme = gh_get(f"{API_URL}/repos/{quote(full_name, safe='/')}/readme")
+            readme = gh_get(
+                f"{API_URL}/repos/{quote(full_name, safe='/')}/readme",
+                api_session=repo_session,
+            )
             encoded = readme.get("content", "")
             if encoded:
                 readme_text = base64.b64decode(encoded).decode("utf-8", errors="replace")[:1800]
@@ -221,8 +299,8 @@ def main() -> None:
         )
 
     print(
-        f"Auditing organization {ORG_NAME} using {PROVIDER_SLUG}/{MODEL_ID}; "
-        f"README inclusion={INCLUDE_README}"
+        f"Auditing public non-empty repositories from {ORG_NAME} and {PERSONAL_OWNER} "
+        f"using {PROVIDER_SLUG}/{MODEL_ID}; README inclusion={INCLUDE_README}"
     )
     repos = list_repositories()
     if not repos:
@@ -231,8 +309,9 @@ def main() -> None:
             json={
                 "chat_id": TG_CHAT_ID,
                 "text": (
-                    f"ℹ️ Для аудита организации {html.escape(ORG_NAME)} "
-                    "не найдено доступных репозиториев. Проверь GH_PAT и список исключений."
+                    f"ℹ️ Не найдено публичных непустых репозиториев для аудита "
+                    f"в {html.escape(ORG_NAME)} и {html.escape(PERSONAL_OWNER)}. "
+                    "Приватные, форки, архивы, пустые и исключённые репозитории пропускаются."
                 ),
                 "parse_mode": "HTML",
             },
@@ -259,7 +338,7 @@ def main() -> None:
             time.sleep(DELAY_SECONDS)
 
     summary = (
-        f"✅ Аудит организации {html.escape(ORG_NAME)} завершён.\n"
+        f"✅ Аудит {html.escape(ORG_NAME)} + {html.escape(PERSONAL_OWNER)} завершён.\n"
         f"Карточек отправлено: {sent}\n"
         f"Ошибок: {failed}\n"
         f"Проверено репозиториев: {len(repos)}"
