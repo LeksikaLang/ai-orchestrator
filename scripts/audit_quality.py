@@ -135,7 +135,9 @@ def extract_source_excerpt(path: str, content: str, max_chars: int = 9000) -> st
     if not is_safe_source_path(path):
         return ""
 
-    normalized = content.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    normalized = redact_sensitive_content(
+        content.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    )
     suffix = PurePosixPath(path).suffix.casefold()
 
     if suffix in {".html", ".htm", ".vue", ".svelte"}:
@@ -272,7 +274,7 @@ def validate_recommendation(
 
 def render_recommendation(recommendation: dict[str, Any]) -> str:
     evidence = "\n".join(
-        f"• <code>{item['path']}</code> — {item['detail']}"
+        f"• {item['path']} — {item['detail']}"
         for item in recommendation["evidence"]
     )
     return (
@@ -283,3 +285,41 @@ def render_recommendation(recommendation: dict[str, Any]) -> str:
         f"✅ Проверка: {recommendation['verification']}\n"
         f"Уверенность модели: {round(recommendation['confidence'] * 100)}%"
     )
+
+
+# These names are intentionally narrow: arbitrary documentation is not source evidence.
+SPECIAL_FILENAMES = {
+    "dockerfile", "makefile", "gemfile", "pipfile", "procfile",
+    "requirements.txt", "requirements-dev.txt", "requirements-test.txt",
+}
+
+
+def is_safe_source_path(path: str) -> bool:
+    """Fail closed on credentials, generated folders, docs, locks and binary assets."""
+    normalized = path.replace("\\", "/").lstrip("./")
+    if not normalized or normalized.startswith("/") or SENSITIVE_PATH.search(normalized):
+        return False
+    parts = [part.casefold() for part in PurePosixPath(normalized).parts]
+    if any(part in EXCLUDED_DIRS for part in parts):
+        return False
+    name = parts[-1]
+    if name.startswith("readme") or name in EXCLUDED_NAMES:
+        return False
+    if name.endswith((".min.js", ".min.css", ".map")):
+        return False
+    suffix = PurePosixPath(name).suffix.casefold()
+    return name in SPECIAL_FILENAMES or (suffix in SAFE_EXTENSIONS and suffix != ".md")
+
+
+def redact_sensitive_content(content: str) -> str:
+    """Redact common hard-coded credentials before sending public code to an LLM."""
+    content = PRIVATE_KEY_BLOCK.sub("[private key redacted]", content)
+    content = re.sub(
+        r'(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password|secret|authorization)(\\s*[:=]\\s*)("[^"\\n]{8,}"|\\x27[^\\x27\\n]{8,}\\x27)',
+        r'\\1\\2"<redacted>"',
+        content,
+    )
+    content = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]{16,}", "Bearer <redacted>", content)
+    content = re.sub(r"\\bAIza[0-9A-Za-z_-]{30,}\\b", "<redacted-google-api-key>", content)
+    content = re.sub(r"\\bgh[pousr]_[A-Za-z0-9_]{20,}\\b", "<redacted-github-token>", content)
+    return content
