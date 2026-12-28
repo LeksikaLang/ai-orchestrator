@@ -40,6 +40,8 @@ jobs:
           ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
           IGNORED_REPOS: ${{ vars.IGNORED_REPOS || 'ai-orchestrator,.github' }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           AUDIT_API_KEY: ${{ secrets.AUDIT_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
@@ -74,7 +76,11 @@ jobs:
         id: validate
         env:
           ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
           IGNORED_REPOS: ${{ vars.IGNORED_REPOS || 'ai-orchestrator,.github' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          GITHUB_API_URL: https://api.github.com
           CODING_PROVIDER_SLUG: ${{ vars.CODING_PROVIDER_SLUG || 'google-ai-studio' }}
           CODING_MODEL_ID: ${{ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
         run: python scripts/validate_dispatch.py
@@ -82,11 +88,22 @@ jobs:
       - name: Clone target repository and create isolated branch
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
           TARGET_REPO: ${{ steps.validate.outputs.target_repo }}
           GH_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_PAT" | base64 -w 0)"
+          if [ "$TARGET_TOKEN_KIND" = "personal" ]; then
+            TOKEN="$GH_PERSONAL_PAT"
+          else
+            TOKEN="$GH_PAT"
+          fi
+          if [ -z "$TOKEN" ]; then
+            echo "Missing GitHub token for selected repository owner."
+            exit 1
+          fi
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w 0)"
           git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" clone --depth 1 "https://github.com/${TARGET_REPO}.git" target_repo
           BASE_BRANCH="$(git -C target_repo branch --show-current)"
           BRANCH="ai/orchestrator-${GH_RUN_ID}"
@@ -149,6 +166,8 @@ jobs:
         env:
           BRANCH: ${{ env.BRANCH }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain)" ]; then
@@ -159,13 +178,24 @@ jobs:
           git config user.email "ai-orchestrator@users.noreply.github.com"
           git add -A
           git commit -m "AI Orchestrator: apply reviewed maintenance task"
-          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_PAT" | base64 -w 0)"
+          if [ "$TARGET_TOKEN_KIND" = "personal" ]; then
+            TOKEN="$GH_PERSONAL_PAT"
+          else
+            TOKEN="$GH_PAT"
+          fi
+          if [ -z "$TOKEN" ]; then
+            echo "Missing GitHub token for selected repository owner."
+            exit 1
+          fi
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w 0)"
           git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" push origin "$BRANCH"
 
       - name: Open Pull Request
         working-directory: target_repo
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
           BRANCH: ${{ env.BRANCH }}
           BASE_BRANCH: ${{ env.BASE_BRANCH }}
           TARGET_REPO: ${{ steps.validate.outputs.target_repo }}
@@ -173,6 +203,15 @@ jobs:
           MODEL_ID: ${{ steps.validate.outputs.model_id }}
         run: |
           set -euo pipefail
+          if [ "$TARGET_TOKEN_KIND" = "personal" ]; then
+            export GH_TOKEN="$GH_PERSONAL_PAT"
+          else
+            export GH_TOKEN="$GH_PAT"
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Missing GitHub token for selected repository owner."
+            exit 1
+          fi
           gh pr create \
             --repo "$TARGET_REPO" \
             --base "$BASE_BRANCH" \
