@@ -39,6 +39,7 @@ def post_with_retries(
     request_fn: Callable[..., Any] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     on_retry: Callable[[str], None] | None = None,
+    retry_status_codes: set[int] | frozenset[int] | None = None,
 ) -> Any:
     """Retry only transient transport/provider errors, with a strict upper bound."""
     request = request_fn or requests.post
