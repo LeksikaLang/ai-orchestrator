@@ -36,6 +36,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install test dependency
+        run: python -m pip install --upgrade requests
+
       - name: Compile Python modules
         run: python -m compileall -q bot.py scripts tests
 
@@ -80,6 +83,7 @@ jobs:
           AUDIT_MAX_SOURCE_FILES: ${{ vars.AUDIT_MAX_SOURCE_FILES || '6' }}
           AUDIT_SOURCE_FILE_CHARS: ${{ vars.AUDIT_SOURCE_FILE_CHARS || '7500' }}
           AUDIT_SOURCE_TOTAL_CHARS: ${{ vars.AUDIT_SOURCE_TOTAL_CHARS || '28000' }}
+          AUDIT_API_RETRIES: ${{ vars.AUDIT_API_RETRIES || '3' }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/audit_org.py
 
