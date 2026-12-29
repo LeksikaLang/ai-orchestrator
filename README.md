@@ -19,7 +19,9 @@ The project combines GitHub Actions, a Telegram bot, and Aider. The bot controls
 - Lets the owner enable/disable the daily audit, toggle README sharing, and maintain the ignored-repository list.
 - Creates a branch and Pull Request after an approved task; never pushes to the target default branch.
 
-The audit model receives repository metadata, up to 100 file paths, and an optional README excerpt. It does **not** receive the full source tree. Full source is cloned only for an explicitly approved coding task.
+The audit model receives repository metadata, up to 160 paths, and a bounded set of source excerpts selected from up to six entrypoint, test, workflow, and configuration files (28,000 characters total by default). HTML files are sampled from their script blocks so single-file browser apps are analyzed as code instead of mostly CSS markup. Common credential literals are redacted before snippets are sent. The README excerpt remains separately controlled by `AUDIT_INCLUDE_README`. The full repository is **not** sent to the audit model; a full checkout happens only for an explicitly approved coding task.
+
+Every recommendation must cite one to three exact source paths and include the observed problem, a small proposed change, a verification step, and confidence. Incomplete, generic, low-confidence, or unsupported responses are withheld from Telegram rather than shown as actionable cards. The coding agent is instructed to re-check the cited evidence and make no changes when it cannot reproduce the issue.
 
 ## Telegram controls
 
@@ -100,7 +102,7 @@ The Telegram bot creates/updates provider settings automatically. It uses:
 - `CODING_PROVIDER_SLUG`, `CODING_PROVIDER_NAME`, `CODING_BASE_URL`, `CODING_MODEL_ID`, `CODING_MODEL_NAME`
 - `AUDIT_ENABLED`, `AUDIT_INCLUDE_README`
 
-Optional tuning variables are `AUDIT_DELAY_SECONDS` (default 8) and `AUDIT_MAX_REPOS` (default 150).
+Optional tuning variables are `AUDIT_DELAY_SECONDS` (default 8), `AUDIT_MAX_REPOS` (default 150), `AUDIT_MAX_SOURCE_FILES` (default 6), `AUDIT_SOURCE_FILE_CHARS` (default 7,500), `AUDIT_SOURCE_TOTAL_CHARS` (default 28,000), and `AUDIT_API_RETRIES` (default 3). The workflow runs compile and unit tests before any audit or approved coding task; provider HTTP 429/5xx and network timeouts use bounded exponential retries.
 
 Defaults use Google AI Studio / Gemini 3.8 Flash for both roles. The key must still be added.
 
@@ -134,8 +136,8 @@ The scheduled audit runs daily at 06:00 UTC. It can be enabled/disabled from Tel
 - The bot only accepts management actions from IDs in `TELEGRAM_ALLOWED_USER_IDS`.
 - API keys are entered only in a private chat. The bot attempts to delete the incoming key message immediately and stores the key as a GitHub-encrypted Actions Secret. Telegram is still an external service; users who do not want to send keys through Telegram should add the secrets manually in GitHub Settings.
 - GitHub does not return existing secret values to the bot; the bot can only set, delete, or check whether a secret name exists.
-- README sharing is disabled by default. When enabled, the first 1,800 characters are sent to the selected third-party model provider.
-- Repository file paths and README text are treated as untrusted input by the audit prompt. The audit is a limited heuristic review, not a full source-code security scan.
+- README sharing is disabled by default. When enabled, the first 1,800 characters are sent to the selected third-party model provider. Selected public source excerpts are also sent for evidence-based review; common credential literals are redacted first.
+- Repository file paths, source excerpts, and README text are treated as untrusted input by the audit prompt. The audit is a bounded heuristic review, not a full source-code security scan.
 - The coding agent receives the full target repository after explicit approval. Treat its PR as untrusted until reviewed and tested.
 - The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned provider catalog, verifies targets against the matching organization/personal token, rejects private/fork/archived/empty repositories, and never merges a PR.
 - Never put a secret in a Telegram prompt, issue, commit, or PR description.
