@@ -153,6 +153,7 @@ def post_with_model_fallback(
     headers: dict[str, str],
     json_body: dict[str, Any],
     model_ids: list[str],
+    unavailable_models: set[str] | None = None,
     timeout: int | tuple[int, int] = 120,
     max_retries: int = 1,
     base_delay_seconds: float = 4.0,
@@ -163,11 +164,16 @@ def post_with_model_fallback(
     on_fallback: Callable[[str, str, str], None] | None = None,
 ) -> tuple[Any, str]:
     """Try chat models in order, switching immediately on model-specific 429s."""
-    ordered_models = list(dict.fromkeys(
+    all_models = list(dict.fromkeys(
         model.strip() for model in model_ids if isinstance(model, str) and model.strip()
     ))
+    exhausted = unavailable_models if unavailable_models is not None else set()
+    ordered_models = [model for model in all_models if model not in exhausted]
     if not ordered_models:
-        raise ModelRoutingError("No chat models are configured for audit routing")
+        raise ModelRoutingError(
+            "All configured audit models are exhausted for this run: "
+            + ", ".join(all_models)
+        )
 
     failures: list[str] = []
     previous_model = ""
@@ -206,6 +212,8 @@ def post_with_model_fallback(
             if status not in {429, 500, 502, 503, 504}:
                 raise
             reason = f"HTTP {status}: {detail}"
+            if status == 429:
+                exhausted.add(model_id)
             failures.append(f"{model_id} ({reason})")
             if on_retry:
                 on_retry(f"{model_id} exhausted; moving to next model ({reason})")
