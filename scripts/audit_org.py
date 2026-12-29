@@ -23,7 +23,7 @@ try:
         select_source_paths,
         validate_recommendation,
     )
-    from scripts.provider_retry import post_with_model_fallback
+    from scripts.provider_retry import ModelRoutingError, post_with_model_fallback
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
     from provider_catalog import get_provider, get_model, provider_base_url
     from audit_quality import (
@@ -33,7 +33,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         select_source_paths,
         validate_recommendation,
     )
-    from provider_retry import post_with_model_fallback
+    from provider_retry import ModelRoutingError, post_with_model_fallback
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
 PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
@@ -450,6 +450,7 @@ def main() -> None:
     sent = 0
     skipped = 0
     failed = 0
+    stop_reason = ""
     unavailable_models: set[str] = set()
     for repo in repos:
         full_name = repo.get("full_name", "")
@@ -469,6 +470,17 @@ def main() -> None:
                 telegram_send(full_name, render_recommendation(recommendation), used_model)
                 sent += 1
                 print(f"Evidence-backed audit card sent: {full_name}")
+        except ModelRoutingError as exc:
+            failed += 1
+            message = str(exc)
+            print(f"Audit model routing failed for {full_name}: {message}", file=sys.stderr)
+            if (
+                "Project-wide quota/billing block" in message
+                or set(model_route).issubset(unavailable_models)
+            ):
+                stop_reason = message
+                print("Stopping audit because no configured audit model remains available.", file=sys.stderr)
+                break
         except Exception as exc:  # noqa: BLE001 - continue with other repositories
             failed += 1
             print(f"Audit failed for {full_name}: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -480,7 +492,8 @@ def main() -> None:
         f"Карточек отправлено: {sent}\n"
         f"Рекомендаций отклонено фильтром: {skipped}\n"
         f"Ошибок: {failed}\n"
-        f"Проверено репозиториев: {len(repos)}"
+        f"Проверено репозиториев: {len(repos) if not stop_reason else 'остановлено досрочно'}"
+        + (f"\\nОстановка: {html.escape(stop_reason[:300])}" if stop_reason else "")
     )
     requests.post(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
