@@ -363,7 +363,7 @@ def analyze_repository(
             part.get("text", "") for part in result if isinstance(part, dict)
         )
     if not isinstance(result, str) or not result.strip():
-        return None, "model returned an empty response"
+        return None, "model returned an empty response", used_model
     recommendation, reason = validate_recommendation(
         result,
         allowed_source_paths=set(source_files),
