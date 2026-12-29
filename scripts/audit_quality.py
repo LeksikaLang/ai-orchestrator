@@ -93,10 +93,27 @@ def _path_score(path: str) -> tuple[int, str]:
     return score, normalized
 
 
-def select_source_paths(paths: list[str], max_files: int = 6) -> list[str]:
+def select_source_paths(
+    paths: list[str],
+    max_files: int = 6,
+    preferred_paths: list[str] | None = None,
+) -> list[str]:
     """Select high-signal source/config/test files without reading the whole repo."""
     candidates = {path for path in paths if is_safe_source_path(path)}
-    ranked = sorted(candidates, key=lambda p: (-_path_score(p)[0], _path_score(p)[1]))
+    preferred = {
+        path: index
+        for index, path in enumerate(preferred_paths or [])
+        if path in candidates
+    }
+    ranked = sorted(
+        candidates,
+        key=lambda path: (
+            0 if path in preferred else 1,
+            preferred.get(path, 10**9),
+            -_path_score(path)[0],
+            _path_score(path)[1],
+        ),
+    )
     return ranked[: max(1, min(int(max_files), 12))]
 
 
@@ -319,3 +336,140 @@ def redact_sensitive_content(content: str) -> str:
     content = re.sub(r"\bAIza[0-9A-Za-z_-]{30,}\b", "<redacted-google-api-key>", content)
     content = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b", "<redacted-github-token>", content)
     return content
+
+
+
+def select_file_index_paths(
+    paths: list[str],
+    *,
+    preferred_paths: list[str] | None = None,
+    max_paths: int = 100,
+) -> list[str]:
+    """Choose the bounded candidate set shown to the model in the compact tree."""
+    safe_paths = list(dict.fromkeys(path for path in paths if is_safe_source_path(path)))
+    preferred = {
+        path: index
+        for index, path in enumerate(preferred_paths or [])
+        if path in safe_paths
+    }
+    ranked = sorted(
+        safe_paths,
+        key=lambda path: (
+            0 if path in preferred else 1,
+            preferred.get(path, 10**9),
+            -_path_score(path)[0],
+            _path_score(path)[1],
+        ),
+    )
+    return ranked[: max(1, min(int(max_paths), 250))]
+
+
+def build_compact_file_tree(
+    paths: list[str],
+    *,
+    preferred_paths: list[str] | None = None,
+    max_paths: int = 100,
+    max_chars: int = 7000,
+) -> str:
+    """Build a bounded, source-only directory tree for an LLM file-selection pass."""
+    chosen = select_file_index_paths(
+        paths,
+        preferred_paths=preferred_paths,
+        max_paths=max_paths,
+    )
+    safe_count = len({path for path in paths if is_safe_source_path(path)})
+
+    tree: dict[str, Any] = {}
+    for path in chosen:
+        node = tree
+        parts = PurePosixPath(path).parts
+        for part in parts[:-1]:
+            child = node.setdefault(part, {})
+            if not isinstance(child, dict):
+                break
+            node = child
+        else:
+            node[parts[-1]] = None
+
+    lines = [f"Source/config/test tree ({len(chosen)} of {safe_count} candidate files):"]
+
+    def render(node: dict[str, Any], depth: int = 0) -> None:
+        for name in sorted(node, key=lambda item: (node[item] is None, item.casefold())):
+            value = node[name]
+            suffix = "/" if isinstance(value, dict) else ""
+            line = f"{'  ' * depth}{name}{suffix}"
+            if sum(len(item) + 1 for item in lines) + len(line) > max_chars:
+                lines.append("… [tree truncated; remaining paths omitted]")
+                return
+            lines.append(line)
+            if isinstance(value, dict):
+                render(value, depth + 1)
+                if lines[-1].startswith("… [tree truncated"):
+                    return
+
+    render(tree)
+    if len(chosen) < safe_count:
+        lines.append(f"[{safe_count - len(chosen)} additional candidate files not shown]")
+    return "\n".join(lines)[:max_chars]
+
+def gitdiagram_candidate_paths(
+    markdown: str,
+    allowed_paths: list[str] | set[str],
+    max_paths: int = 40,
+) -> list[str]:
+    """Return only exact, safe repository paths actually mentioned by GitDiagram."""
+    if not isinstance(markdown, str) or not markdown.strip():
+        return []
+    matches: list[tuple[int, str]] = []
+    for path in set(allowed_paths):
+        if not is_safe_source_path(path):
+            continue
+        position = markdown.find(path)
+        if position >= 0:
+            matches.append((position, path))
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return [path for _position, path in matches[:max(1, min(int(max_paths), 100))]]
+
+
+def compact_gitdiagram_summary(markdown: str, max_chars: int = 3500) -> str:
+    """Keep GitDiagram's overview/component hints, dropping its bulky Mermaid graph."""
+    if not isinstance(markdown, str):
+        return ""
+    text = re.sub(
+        r"\x60{3}(?:mermaid|text)[\s\S]*?\x60{3}",
+        "",
+        markdown,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"(?m)^.*(?:Sponsored by|Video tour|Interactive diagram:).*$", "", text)
+    text = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text[:max(0, int(max_chars))]
+
+
+def parse_selected_source_paths(
+    raw: str,
+    allowed_paths: set[str],
+    max_files: int = 6,
+) -> list[str]:
+    """Validate the LLM's requested paths against the exact live GitHub tree."""
+    try:
+        payload = _decode_json(raw)
+    except (ValueError, json.JSONDecodeError):
+        return []
+    proposed = payload.get("paths", payload.get("files", []))
+    if not isinstance(proposed, list):
+        return []
+
+    selected: list[str] = []
+    limit = max(1, min(int(max_files), 12))
+    for item in proposed:
+        if not isinstance(item, str):
+            continue
+        path = item.strip()
+        if path in allowed_paths and is_safe_source_path(path) and path not in selected:
+            selected.append(path)
+        if len(selected) >= limit:
+            break
+    return selected

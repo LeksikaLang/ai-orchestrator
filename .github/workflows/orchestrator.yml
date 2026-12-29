@@ -82,8 +82,13 @@ jobs:
           AUDIT_DELAY_SECONDS: ${{ vars.AUDIT_DELAY_SECONDS || '8' }}
           AUDIT_MAX_REPOS: ${{ vars.AUDIT_MAX_REPOS || '150' }}
           AUDIT_MAX_SOURCE_FILES: ${{ vars.AUDIT_MAX_SOURCE_FILES || '6' }}
-          AUDIT_SOURCE_FILE_CHARS: ${{ vars.AUDIT_SOURCE_FILE_CHARS || '7500' }}
-          AUDIT_SOURCE_TOTAL_CHARS: ${{ vars.AUDIT_SOURCE_TOTAL_CHARS || '28000' }}
+          AUDIT_SOURCE_FILE_CHARS: ${{ vars.AUDIT_SOURCE_FILE_CHARS || '6000' }}
+          AUDIT_SOURCE_TOTAL_CHARS: ${{ vars.AUDIT_SOURCE_TOTAL_CHARS || '20000' }}
+          AUDIT_FILE_INDEX_MAX_PATHS: ${{ vars.AUDIT_FILE_INDEX_MAX_PATHS || '100' }}
+          AUDIT_FILE_INDEX_MAX_CHARS: ${{ vars.AUDIT_FILE_INDEX_MAX_CHARS || '7000' }}
+          AUDIT_GITDIAGRAM_ENABLED: ${{ vars.AUDIT_GITDIAGRAM_ENABLED || 'true' }}
+          AUDIT_GITDIAGRAM_MAX_CHARS: ${{ vars.AUDIT_GITDIAGRAM_MAX_CHARS || '2500' }}
+          AUDIT_GITDIAGRAM_TIMEOUT: ${{ vars.AUDIT_GITDIAGRAM_TIMEOUT || '10' }}
           AUDIT_API_RETRIES: ${{ vars.AUDIT_API_RETRIES || '1' }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/audit_org.py
