@@ -23,7 +23,7 @@ try:
         select_source_paths,
         validate_recommendation,
     )
-    from scripts.provider_retry import post_with_retries
+    from scripts.provider_retry import ModelRoutingError, post_with_model_fallback
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
     from provider_catalog import get_provider, get_model, provider_base_url
     from audit_quality import (
@@ -33,7 +33,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         select_source_paths,
         validate_recommendation,
     )
-    from provider_retry import post_with_retries
+    from provider_retry import ModelRoutingError, post_with_model_fallback
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
 PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
@@ -56,7 +56,15 @@ MAX_REPOS = max(1, min(int(os.getenv("AUDIT_MAX_REPOS", "150")), 500))
 MAX_SOURCE_FILES = max(1, min(int(os.getenv("AUDIT_MAX_SOURCE_FILES", "6")), 10))
 SOURCE_FILE_CHAR_LIMIT = max(2000, min(int(os.getenv("AUDIT_SOURCE_FILE_CHARS", "7500")), 12000))
 SOURCE_TOTAL_CHAR_LIMIT = max(8000, min(int(os.getenv("AUDIT_SOURCE_TOTAL_CHARS", "28000")), 40000))
-API_RETRIES = max(0, min(int(os.getenv("AUDIT_API_RETRIES", "3")), 6))
+API_RETRIES = max(0, min(int(os.getenv("AUDIT_API_RETRIES", "1")), 6))
+DEFAULT_GEMINI_FALLBACK_MODEL_IDS = (
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-helium",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
 IGNORED_REPOS = {
     item.strip().casefold()
     for item in os.getenv("IGNORED_REPOS", "ai-orchestrator,.github").split(",")
@@ -255,14 +263,34 @@ def get_repo_context(repo: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def configured_audit_model_route(provider: dict[str, Any]) -> list[str]:
+    """Return the primary model followed by catalog-validated fallback models."""
+    route = [MODEL_ID]
+    raw_fallbacks = os.getenv("AUDIT_FALLBACK_MODEL_IDS", "").strip()
+    if not raw_fallbacks and PROVIDER_SLUG == "google-ai-studio":
+        raw_fallbacks = ",".join(DEFAULT_GEMINI_FALLBACK_MODEL_IDS)
+
+    for candidate in raw_fallbacks.split(","):
+        model_id = candidate.strip()
+        if not model_id or model_id in route:
+            continue
+        if get_model(provider, model_id):
+            route.append(model_id)
+        else:
+            print(f"Audit fallback skipped: {model_id} is not in the selected provider catalog")
+    return route
+
+
 def analyze_repository(
     repo: dict[str, Any],
     context: dict[str, Any],
     base_url: str,
-) -> tuple[dict[str, Any] | None, str]:
+    model_route: list[str],
+    unavailable_models: set[str],
+) -> tuple[dict[str, Any] | None, str, str | None]:
     source_files = context.get("source_files") or {}
     if not source_files:
-        return None, "no safe source files could be collected"
+        return None, "no safe source files could be collected", None
 
     system = (
         "Ты — senior engineer, проводящий evidence-based code review публичного репозитория. "
@@ -289,7 +317,7 @@ def analyze_repository(
         "Пиши по-русски, законченными фразами. Уверенность должна отражать силу доказательств, "
         "а не желание непременно выдать совет."
     )
-    response = post_with_retries(
+    response, used_model = post_with_model_fallback(
         f"{base_url}/chat/completions",
         headers={
             "Authorization": f"Bearer {API_KEY}",
@@ -297,7 +325,7 @@ def analyze_repository(
             "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
         },
         json_body={
-            "model": MODEL_ID,
+            "model": model_route[0],
             "messages": [
                 {"role": "system", "content": system},
                 {
@@ -313,11 +341,18 @@ def analyze_repository(
             "max_tokens": 900,
         },
         timeout=(20, 120),
+        model_ids=model_route,
+        unavailable_models=unavailable_models,
         max_retries=API_RETRIES,
         on_retry=lambda event: print(
-            f"Provider retry for {repo.get('full_name')}: {event}"
+            f"Provider router for {repo.get('full_name')}: {event}"
+        ),
+        on_fallback=lambda previous, current, reason: print(
+            f"Provider router for {repo.get('full_name')}: switched "
+            f"{previous} -> {current} ({reason[:350]})"
         ),
     )
+    print(f"Provider selected for {repo.get('full_name')}: {used_model}")
     payload = response.json()
     try:
         result = payload["choices"][0]["message"]["content"]
@@ -328,20 +363,20 @@ def analyze_repository(
             part.get("text", "") for part in result if isinstance(part, dict)
         )
     if not isinstance(result, str) or not result.strip():
-        return None, "model returned an empty response"
+        return None, "model returned an empty response", used_model
     recommendation, reason = validate_recommendation(
         result,
         allowed_source_paths=set(source_files),
     )
-    return recommendation, reason
+    return recommendation, reason, used_model
 
 
-def telegram_send(repo_name: str, recommendation: str) -> None:
+def telegram_send(repo_name: str, recommendation: str, model_id: str | None = None) -> None:
     safe_repo = html.escape(repo_name)
     safe_text = html.escape(recommendation)
     text = (
         f"📦 Repo: {safe_repo}\n\n"
-        f"🧠 Аудит {html.escape(PROVIDER_SLUG)} / {html.escape(MODEL_ID)}:\n"
+        f"🧠 Аудит {html.escape(PROVIDER_SLUG)} / {html.escape(model_id or MODEL_ID)}:\n"
         f"{safe_text}\n\n"
         "Выберите действие:"
     )
@@ -381,6 +416,7 @@ def main() -> None:
     if not get_model(provider, MODEL_ID):
         raise RuntimeError(f"Model {MODEL_ID} is not available for {PROVIDER_SLUG}")
     base_url = provider_base_url(provider)
+    model_route = configured_audit_model_route(provider)
     configured_base = os.getenv("AUDIT_BASE_URL", "").strip().rstrip("/")
     if configured_base and configured_base != base_url:
         raise RuntimeError(
@@ -389,7 +425,8 @@ def main() -> None:
 
     print(
         f"Auditing public non-empty repositories from {ORG_NAME} and {PERSONAL_OWNER} "
-        f"using {PROVIDER_SLUG}/{MODEL_ID}; README inclusion={INCLUDE_README}"
+        f"using {PROVIDER_SLUG}; model route={' -> '.join(model_route)}; "
+        f"README inclusion={INCLUDE_README}"
     )
     repos = list_repositories()
     if not repos:
@@ -413,6 +450,8 @@ def main() -> None:
     sent = 0
     skipped = 0
     failed = 0
+    stop_reason = ""
+    unavailable_models: set[str] = set()
     for repo in repos:
         full_name = repo.get("full_name", "")
         try:
@@ -421,14 +460,27 @@ def main() -> None:
                 f"Collected {len(context['source_files'])} source excerpts for {full_name}: "
                 f"{', '.join(context['source_files'].keys()) or 'none'}"
             )
-            recommendation, reason = analyze_repository(repo, context, base_url)
+            recommendation, reason, used_model = analyze_repository(
+                repo, context, base_url, model_route, unavailable_models
+            )
             if recommendation is None:
                 skipped += 1
                 print(f"Recommendation withheld for {full_name}: {reason}")
             else:
-                telegram_send(full_name, render_recommendation(recommendation))
+                telegram_send(full_name, render_recommendation(recommendation), used_model)
                 sent += 1
                 print(f"Evidence-backed audit card sent: {full_name}")
+        except ModelRoutingError as exc:
+            failed += 1
+            message = str(exc)
+            print(f"Audit model routing failed for {full_name}: {message}", file=sys.stderr)
+            if (
+                "Project-wide quota/billing block" in message
+                or set(model_route).issubset(unavailable_models)
+            ):
+                stop_reason = message
+                print("Stopping audit because no configured audit model remains available.", file=sys.stderr)
+                break
         except Exception as exc:  # noqa: BLE001 - continue with other repositories
             failed += 1
             print(f"Audit failed for {full_name}: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -440,7 +492,8 @@ def main() -> None:
         f"Карточек отправлено: {sent}\n"
         f"Рекомендаций отклонено фильтром: {skipped}\n"
         f"Ошибок: {failed}\n"
-        f"Проверено репозиториев: {len(repos)}"
+        f"Проверено репозиториев: {len(repos) if not stop_reason else 'остановлено досрочно'}"
+        + (f"\\nОстановка: {html.escape(stop_reason[:300])}" if stop_reason else "")
     )
     requests.post(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",

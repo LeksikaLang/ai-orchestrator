@@ -4,7 +4,7 @@ import unittest
 
 import requests
 
-from scripts.provider_retry import post_with_retries
+from scripts.provider_retry import ModelRoutingError, post_with_model_fallback, post_with_retries
 
 
 class FakeResponse:
@@ -14,7 +14,10 @@ class FakeResponse:
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
-            raise requests.HTTPError(f"HTTP {self.status_code}")
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+    def json(self):
+        return getattr(self, "payload", {})
 
 
 class ProviderRetryTests(unittest.TestCase):
@@ -92,6 +95,101 @@ class ProviderRetryTests(unittest.TestCase):
         with self.assertRaises(requests.HTTPError):
             self.call(request_fn)
         self.assertEqual(attempts, 1)
+
+
+    def test_model_router_switches_on_429_without_waiting(self) -> None:
+        requests_seen: list[str] = []
+        responses = [FakeResponse(429), FakeResponse(200)]
+
+        def request_fn(_url, *, json, **_kwargs):
+            requests_seen.append(json["model"])
+            return responses.pop(0)
+
+        response, model = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={"Authorization": "Bearer test"},
+            json_body={"model": "primary", "messages": []},
+            model_ids=["primary", "fallback"],
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: self.fail("429 should switch models immediately"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(model, "fallback")
+        self.assertEqual(requests_seen, ["primary", "fallback"])
+
+    def test_model_router_aborts_on_project_wide_spend_cap(self) -> None:
+        calls: list[str] = []
+        blocked = FakeResponse(429)
+        blocked.payload = {"error": {"message": "Project spend cap exceeded"}}
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return blocked
+
+        with self.assertRaisesRegex(ModelRoutingError, "Project-wide"):
+            post_with_model_fallback(
+                "https://provider.invalid/chat/completions",
+                headers={"Authorization": "Bearer test"},
+                json_body={"messages": []},
+                model_ids=["primary", "fallback"],
+                request_fn=request_fn,
+                sleep_fn=lambda _seconds: None,
+            )
+        self.assertEqual(calls, ["primary"])
+
+
+    def test_rate_limited_model_is_skipped_for_rest_of_run(self) -> None:
+        unavailable: set[str] = set()
+        calls: list[str] = []
+        first_responses = [FakeResponse(429), FakeResponse(200)]
+
+        def first_request(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return first_responses.pop(0)
+
+        post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            unavailable_models=unavailable,
+            request_fn=first_request,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(unavailable, {"primary"})
+
+        def second_request(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return FakeResponse(200)
+
+        _response, selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            unavailable_models=unavailable,
+            request_fn=second_request,
+        )
+        self.assertEqual(selected, "fallback")
+        self.assertEqual(calls, ["primary", "fallback", "fallback"])
+
+    def test_model_router_uses_primary_when_it_succeeds(self) -> None:
+        calls: list[str] = []
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return FakeResponse(200)
+
+        response, model = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            request_fn=request_fn,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(model, "primary")
+        self.assertEqual(calls, ["primary"])
 
     def test_retry_budget_is_bounded(self) -> None:
         attempts = 0

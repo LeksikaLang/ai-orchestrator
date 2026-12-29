@@ -76,6 +76,7 @@ jobs:
           AUDIT_API_KEY: ${{ secrets.AUDIT_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
           AUDIT_PROVIDER_SLUG: ${{ vars.AUDIT_PROVIDER_SLUG || 'google-ai-studio' }}
           AUDIT_MODEL_ID: ${{ vars.AUDIT_MODEL_ID || 'gemini-3.8-flash' }}
+          AUDIT_FALLBACK_MODEL_IDS: ${{ vars.AUDIT_FALLBACK_MODEL_IDS || 'gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-helium,gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite' }}
           AUDIT_BASE_URL: ${{ vars.AUDIT_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           AUDIT_INCLUDE_README: ${{ vars.AUDIT_INCLUDE_README || 'false' }}
           AUDIT_DELAY_SECONDS: ${{ vars.AUDIT_DELAY_SECONDS || '8' }}
@@ -83,7 +84,7 @@ jobs:
           AUDIT_MAX_SOURCE_FILES: ${{ vars.AUDIT_MAX_SOURCE_FILES || '6' }}
           AUDIT_SOURCE_FILE_CHARS: ${{ vars.AUDIT_SOURCE_FILE_CHARS || '7500' }}
           AUDIT_SOURCE_TOTAL_CHARS: ${{ vars.AUDIT_SOURCE_TOTAL_CHARS || '28000' }}
-          AUDIT_API_RETRIES: ${{ vars.AUDIT_API_RETRIES || '3' }}
+          AUDIT_API_RETRIES: ${{ vars.AUDIT_API_RETRIES || '1' }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/audit_org.py
 
