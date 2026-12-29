@@ -93,10 +93,27 @@ def _path_score(path: str) -> tuple[int, str]:
     return score, normalized
 
 
-def select_source_paths(paths: list[str], max_files: int = 6) -> list[str]:
+def select_source_paths(
+    paths: list[str],
+    max_files: int = 6,
+    preferred_paths: list[str] | None = None,
+) -> list[str]:
     """Select high-signal source/config/test files without reading the whole repo."""
     candidates = {path for path in paths if is_safe_source_path(path)}
-    ranked = sorted(candidates, key=lambda p: (-_path_score(p)[0], _path_score(p)[1]))
+    preferred = {
+        path: index
+        for index, path in enumerate(preferred_paths or [])
+        if path in candidates
+    }
+    ranked = sorted(
+        candidates,
+        key=lambda path: (
+            0 if path in preferred else 1,
+            preferred.get(path, 10**9),
+            -_path_score(path)[0],
+            _path_score(path)[1],
+        ),
+    )
     return ranked[: max(1, min(int(max_files), 12))]
 
 
