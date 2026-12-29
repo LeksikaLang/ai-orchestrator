@@ -4,8 +4,13 @@ import json
 import unittest
 
 from scripts.audit_quality import (
+    build_compact_file_tree,
+    compact_gitdiagram_summary,
     extract_source_excerpt,
+    gitdiagram_candidate_paths,
     is_safe_source_path,
+    parse_selected_source_paths,
+    select_file_index_paths,
     select_source_paths,
     validate_recommendation,
 )
@@ -42,6 +47,81 @@ class SourceSelectionTests(unittest.TestCase):
         self.assertIn("src/main.js", selected)
         self.assertIn("tests/game.test.js", selected)
         self.assertNotIn("README.md", selected)
+
+
+    def test_compact_tree_contains_nested_source_paths_and_excludes_unsafe_files(self) -> None:
+        paths = [
+            "README.md",
+            ".env.example",
+            "node_modules/pkg/index.js",
+            "src/main.ts",
+            "src/api/routes.ts",
+            "tests/test_routes.py",
+            "package.json",
+        ]
+        tree = build_compact_file_tree(paths, max_paths=20)
+        self.assertIn("src/", tree)
+        self.assertIn("routes.ts", tree)
+        self.assertIn("test_routes.py", tree)
+        self.assertNotIn("README.md", tree)
+        self.assertNotIn(".env.example", tree)
+        self.assertNotIn("node_modules", tree)
+
+    def test_gitdiagram_paths_are_hints_only_when_exactly_in_live_tree(self) -> None:
+        live_paths = [
+            "src/main.ts",
+            "src/api/routes.ts",
+            "tests/test_routes.py",
+            ".env.example",
+        ]
+        markdown = (
+            "Overview mentions src/api/routes.ts before src/main.ts. "
+            "It also mentions src/not-real.ts and .env.example."
+        )
+        result = gitdiagram_candidate_paths(markdown, live_paths)
+        self.assertEqual(result, ["src/api/routes.ts", "src/main.ts"])
+
+    def test_gitdiagram_summary_drops_mermaid_graph(self) -> None:
+        ticks = chr(96) * 3
+        markdown = (
+            "# repo architecture\n## Overview\nSmall service overview.\n"
+            "## Diagram\n" + ticks + "mermaid\nflowchart TD\nA-->B\n" + ticks + "\n"
+            "## Components\n- src/main.py"
+        )
+        result = compact_gitdiagram_summary(markdown, max_chars=1000)
+        self.assertIn("Small service overview", result)
+        self.assertIn("src/main.py", result)
+        self.assertNotIn("flowchart TD", result)
+        self.assertNotIn("A-->B", result)
+
+    def test_model_file_selection_is_limited_to_safe_live_paths(self) -> None:
+        allowed = {"src/main.ts", "src/api.ts", "tests/api.test.ts"}
+        raw = json.dumps({
+            "paths": [
+                "src/api.ts",
+                "../.env",
+                "missing.ts",
+                "src/api.ts",
+                "tests/api.test.ts",
+                "src/main.ts",
+            ]
+        })
+        result = parse_selected_source_paths(raw, allowed, max_files=2)
+        self.assertEqual(result, ["src/api.ts", "tests/api.test.ts"])
+
+    def test_file_index_prioritizes_gitdiagram_hints(self) -> None:
+        paths = [
+            "src/main.ts",
+            "src/feature.ts",
+            "src/other.ts",
+            "tests/feature.test.ts",
+        ]
+        result = select_file_index_paths(
+            paths,
+            preferred_paths=["src/feature.ts", "tests/feature.test.ts"],
+            max_paths=3,
+        )
+        self.assertEqual(result[:2], ["src/feature.ts", "tests/feature.test.ts"])
 
     def test_html_excerpt_prefers_script_over_css(self) -> None:
         source = (
