@@ -59,8 +59,6 @@ SOURCE_TOTAL_CHAR_LIMIT = max(8000, min(int(os.getenv("AUDIT_SOURCE_TOTAL_CHARS"
 API_RETRIES = max(0, min(int(os.getenv("AUDIT_API_RETRIES", "1")), 6))
 DEFAULT_GEMINI_FALLBACK_MODEL_IDS = (
     "gemini-3.1-flash-lite",
-    "gemma-4-26b-a4b-it",
-    "gemma-4-31b-it",
     "gemini-3-flash-preview",
     "gemini-helium",
     "gemini-4-hydrogen",
