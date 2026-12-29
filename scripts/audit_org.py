@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import html
+import json
 import os
 import re
 import sys
@@ -301,7 +302,7 @@ def analyze_repository(
                     "content": (
                         "Проанализируй контекст проекта и выбери одну конкретную проблему, "
                         "подтверждённую исходным кодом. Пути вне source_files не используй как evidence.\\n"
-                        + str(context)
+                        + json.dumps(context, ensure_ascii=False)
                     ),
                 },
             ],
