@@ -634,7 +634,7 @@ def main() -> None:
     for repo in repos:
         full_name = repo.get("full_name", "")
         try:
-            context = get_repo_context(repo)
+            context = get_repo_context(repo, base_url, model_route, unavailable_models)
             print(
                 f"Collected {len(context['source_files'])} source excerpts for {full_name}: "
                 f"{', '.join(context['source_files'].keys()) or 'none'}"
