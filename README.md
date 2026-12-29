@@ -102,7 +102,7 @@ The Telegram bot creates/updates provider settings automatically. It uses:
 - `CODING_PROVIDER_SLUG`, `CODING_PROVIDER_NAME`, `CODING_BASE_URL`, `CODING_MODEL_ID`, `CODING_MODEL_NAME`
 - `AUDIT_ENABLED`, `AUDIT_INCLUDE_README`
 
-Optional tuning variables are `AUDIT_DELAY_SECONDS` (default 8), `AUDIT_MAX_REPOS` (default 150), `AUDIT_MAX_SOURCE_FILES` (default 6), `AUDIT_SOURCE_FILE_CHARS` (default 7,500), and `AUDIT_SOURCE_TOTAL_CHARS` (default 28,000).
+Optional tuning variables are `AUDIT_DELAY_SECONDS` (default 8), `AUDIT_MAX_REPOS` (default 150), `AUDIT_MAX_SOURCE_FILES` (default 6), `AUDIT_SOURCE_FILE_CHARS` (default 7,500), `AUDIT_SOURCE_TOTAL_CHARS` (default 28,000), and `AUDIT_API_RETRIES` (default 3). The workflow runs compile and unit tests before any audit or approved coding task; provider HTTP 429/5xx and network timeouts use bounded exponential retries.
 
 Defaults use Google AI Studio / Gemini 3.8 Flash for both roles. The key must still be added.
 
