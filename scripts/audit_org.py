@@ -21,6 +21,7 @@ try:
         select_source_paths,
         validate_recommendation,
     )
+    from scripts.provider_retry import post_with_retries
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
     from provider_catalog import get_provider, get_model, provider_base_url
     from audit_quality import (
@@ -29,6 +30,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         select_source_paths,
         validate_recommendation,
     )
+    from provider_retry import post_with_retries
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
 PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
@@ -51,6 +53,7 @@ MAX_REPOS = max(1, min(int(os.getenv("AUDIT_MAX_REPOS", "150")), 500))
 MAX_SOURCE_FILES = max(1, min(int(os.getenv("AUDIT_MAX_SOURCE_FILES", "6")), 10))
 SOURCE_FILE_CHAR_LIMIT = max(2000, min(int(os.getenv("AUDIT_SOURCE_FILE_CHARS", "7500")), 12000))
 SOURCE_TOTAL_CHAR_LIMIT = max(8000, min(int(os.getenv("AUDIT_SOURCE_TOTAL_CHARS", "28000")), 40000))
+API_RETRIES = max(0, min(int(os.getenv("AUDIT_API_RETRIES", "3")), 6))
 IGNORED_REPOS = {
     item.strip().casefold()
     for item in os.getenv("IGNORED_REPOS", "ai-orchestrator,.github").split(",")
@@ -282,14 +285,14 @@ def analyze_repository(
         "Пиши по-русски, законченными фразами. Уверенность должна отражать силу доказательств, "
         "а не желание непременно выдать совет."
     )
-    response = requests.post(
+    response = post_with_retries(
         f"{base_url}/chat/completions",
         headers={
             "Authorization": f"Bearer {API_KEY}",
             "Content-Type": "application/json",
             "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
         },
-        json={
+        json_body={
             "model": MODEL_ID,
             "messages": [
                 {"role": "system", "content": system},
@@ -297,7 +300,7 @@ def analyze_repository(
                     "role": "user",
                     "content": (
                         "Проанализируй контекст проекта и выбери одну конкретную проблему, "
-                        "подтверждённую исходным кодом. Пути вне source_files не используй как evidence.\n"
+                        "подтверждённую исходным кодом. Пути вне source_files не используй как evidence.\\n"
                         + str(context)
                     ),
                 },
@@ -305,11 +308,12 @@ def analyze_repository(
             "temperature": 0.1,
             "max_tokens": 650,
         },
-        timeout=120,
+        timeout=(20, 120),
+        max_retries=API_RETRIES,
+        on_retry=lambda event: print(
+            f"Provider retry for {repo.get('full_name')}: {event}"
+        ),
     )
-    if response.status_code == 429:
-        raise RuntimeError("Provider rate limit reached")
-    response.raise_for_status()
     payload = response.json()
     try:
         result = payload["choices"][0]["message"]["content"]
