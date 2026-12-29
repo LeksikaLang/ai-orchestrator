@@ -279,10 +279,11 @@ def analyze_repository(
         "Если данные не позволяют доказать конкретную проблему — верни status=skip. "
         "Каждый evidence.path должен дословно совпадать с одним ключом source_files. "
         "Указывай конкретное поведение и почему оно проблемно; не просто пересказывай файл. "
-        "Верни только валидный JSON-объект без Markdown и без текста до/после. "
-        "Схема recommendation: {status:'recommendation', title:string, problem:string, "
-        "evidence:[{path:string,detail:string}], change:string, verification:string, confidence:number}. "
-        "Схема skip: {status:'skip', reason:string}. "
+        'Верни только валидный JSON-объект без Markdown и без текста до/после. '
+        'Схема recommendation: {"status":"recommendation","title":"...","problem":"...",'
+        '"evidence":[{"path":"точный путь из source_files","detail":"..."}],'
+        '"change":"...","verification":"...","confidence":0.85}. '
+        'Схема skip: {"status":"skip","reason":"..."}. '
         "Для recommendation: title 8–110 символов; problem 35–650; change 35–650; "
         "verification 12–300; evidence 1–3 файла; confidence от 0 до 1. "
         "Пиши по-русски, законченными фразами. Уверенность должна отражать силу доказательств, "
@@ -309,7 +310,7 @@ def analyze_repository(
                 },
             ],
             "temperature": 0.1,
-            "max_tokens": 650,
+            "max_tokens": 900,
         },
         timeout=(20, 120),
         max_retries=API_RETRIES,
