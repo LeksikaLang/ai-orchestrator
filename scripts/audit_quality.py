@@ -296,8 +296,15 @@ SPECIAL_FILENAMES = {
 
 def is_safe_source_path(path: str) -> bool:
     """Fail closed on credentials, generated folders, docs, locks and binary assets."""
-    normalized = path.replace("\\", "/").lstrip("./")
-    if not normalized or normalized.startswith("/") or SENSITIVE_PATH.search(normalized):
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if (
+        not normalized
+        or normalized.startswith("/")
+        or any(part == ".." for part in PurePosixPath(normalized).parts)
+        or SENSITIVE_PATH.search(normalized)
+    ):
         return False
     parts = [part.casefold() for part in PurePosixPath(normalized).parts]
     if any(part in EXCLUDED_DIRS for part in parts):
@@ -309,7 +316,6 @@ def is_safe_source_path(path: str) -> bool:
         return False
     suffix = PurePosixPath(name).suffix.casefold()
     return name in SPECIAL_FILENAMES or (suffix in SAFE_EXTENSIONS and suffix != ".md")
-
 
 def redact_sensitive_content(content: str) -> str:
     """Redact common hard-coded credentials before sending public code to an LLM."""
