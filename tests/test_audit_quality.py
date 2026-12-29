@@ -14,6 +14,8 @@ from scripts.audit_quality import (
 class SourceSelectionTests(unittest.TestCase):
     def test_secrets_generated_and_docs_are_excluded(self) -> None:
         self.assertFalse(is_safe_source_path(".env.example"))
+        self.assertFalse(is_safe_source_path(".env.json"))
+        self.assertFalse(is_safe_source_path("../src/game.js"))
         self.assertFalse(is_safe_source_path("config/private-key.pem"))
         self.assertFalse(is_safe_source_path("node_modules/app/index.js"))
         self.assertFalse(is_safe_source_path("README.md"))
