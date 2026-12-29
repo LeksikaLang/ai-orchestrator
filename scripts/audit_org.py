@@ -33,9 +33,15 @@ try:
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
     from provider_catalog import get_provider, get_model, provider_base_url
     from audit_quality import (
+        build_compact_file_tree,
+        compact_gitdiagram_summary,
         extract_source_excerpt,
+        gitdiagram_candidate_paths,
+        is_safe_source_path,
+        parse_selected_source_paths,
         redact_sensitive_content,
         render_recommendation,
+        select_file_index_paths,
         select_source_paths,
         validate_recommendation,
     )
