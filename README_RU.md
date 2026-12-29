@@ -46,7 +46,7 @@
 - `PERSONAL_OWNER` = `zmlsaggg` (необязательно, это значение по умолчанию)
 - `IGNORED_REPOS` = `ai-orchestrator,.github`
 
-Остальные параметры выбираются через Telegram.
+Дополнительные переменные (необязательно): `AUDIT_MAX_SOURCE_FILES=6`, `AUDIT_SOURCE_FILE_CHARS=7500`, `AUDIT_SOURCE_TOTAL_CHARS=28000`, `AUDIT_API_RETRIES=3`. Они ограничивают объём контекста и количество повторов при временных ошибках провайдера. Перед аудитом и запуском исправления Actions компилирует Python-модули и запускает unit-тесты.
 
 ### Права Fine-grained PAT
 
