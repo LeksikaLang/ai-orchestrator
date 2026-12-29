@@ -18,6 +18,7 @@ try:
     from scripts.provider_catalog import get_provider, get_model, provider_base_url
     from scripts.audit_quality import (
         extract_source_excerpt,
+        redact_sensitive_content,
         render_recommendation,
         select_source_paths,
         validate_recommendation,
@@ -27,6 +28,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
     from provider_catalog import get_provider, get_model, provider_base_url
     from audit_quality import (
         extract_source_excerpt,
+        redact_sensitive_content,
         render_recommendation,
         select_source_paths,
         validate_recommendation,
@@ -232,7 +234,7 @@ def get_repo_context(repo: dict[str, Any]) -> dict[str, Any]:
             encoded = readme.get("content", "")
             if encoded:
                 raw_readme = base64.b64decode(encoded).decode("utf-8", errors="replace")
-                readme_text = raw_readme[:1800]
+                readme_text = redact_sensitive_content(raw_readme[:1800])
         except requests.RequestException:
             readme_text = "(README недоступен)"
 
