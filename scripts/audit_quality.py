@@ -322,14 +322,13 @@ def redact_sensitive_content(content: str) -> str:
 
 
 
-def build_compact_file_tree(
+def select_file_index_paths(
     paths: list[str],
     *,
     preferred_paths: list[str] | None = None,
     max_paths: int = 100,
-    max_chars: int = 7000,
-) -> str:
-    """Build a bounded, source-only directory tree for an LLM file-selection pass."""
+) -> list[str]:
+    """Choose the bounded candidate set shown to the model in the compact tree."""
     safe_paths = list(dict.fromkeys(path for path in paths if is_safe_source_path(path)))
     preferred = {
         path: index
@@ -345,8 +344,23 @@ def build_compact_file_tree(
             _path_score(path)[1],
         ),
     )
-    limit = max(1, min(int(max_paths), 250))
-    chosen = ranked[:limit]
+    return ranked[: max(1, min(int(max_paths), 250))]
+
+
+def build_compact_file_tree(
+    paths: list[str],
+    *,
+    preferred_paths: list[str] | None = None,
+    max_paths: int = 100,
+    max_chars: int = 7000,
+) -> str:
+    """Build a bounded, source-only directory tree for an LLM file-selection pass."""
+    chosen = select_file_index_paths(
+        paths,
+        preferred_paths=preferred_paths,
+        max_paths=max_paths,
+    )
+    safe_count = len({path for path in paths if is_safe_source_path(path)})
 
     tree: dict[str, Any] = {}
     for path in chosen:
@@ -360,7 +374,7 @@ def build_compact_file_tree(
         else:
             node[parts[-1]] = None
 
-    lines = [f"Source/config/test tree ({len(chosen)} of {len(safe_paths)} candidate files):"]
+    lines = [f"Source/config/test tree ({len(chosen)} of {safe_count} candidate files):"]
 
     def render(node: dict[str, Any], depth: int = 0) -> None:
         for name in sorted(node, key=lambda item: (node[item] is None, item.casefold())):
@@ -377,10 +391,9 @@ def build_compact_file_tree(
                     return
 
     render(tree)
-    if len(chosen) < len(safe_paths):
-        lines.append(f"[{len(safe_paths) - len(chosen)} additional candidate files not shown]")
+    if len(chosen) < safe_count:
+        lines.append(f"[{safe_count - len(chosen)} additional candidate files not shown]")
     return "\n".join(lines)[:max_chars]
-
 
 def gitdiagram_candidate_paths(
     markdown: str,
