@@ -25,6 +25,7 @@ try:
         parse_selected_source_paths,
         redact_sensitive_content,
         render_recommendation,
+        select_file_index_paths,
         select_source_paths,
         validate_recommendation,
     )
@@ -359,15 +360,19 @@ def get_repo_context(
 
     # GitDiagram is advisory only. Every path is cross-checked against this live tree.
     diagram_summary, diagram_paths = fetch_gitdiagram_context(full_name, candidate_paths)
-    file_tree = build_compact_file_tree(
+    indexed_paths = select_file_index_paths(
         candidate_paths,
         preferred_paths=diagram_paths,
         max_paths=FILE_INDEX_MAX_PATHS,
+    )
+    file_tree = build_compact_file_tree(
+        indexed_paths,
+        max_paths=len(indexed_paths),
         max_chars=FILE_INDEX_MAX_CHARS,
     )
     selected_paths, selection_focus = select_files_for_audit(
         repo,
-        candidate_paths,
+        indexed_paths,
         file_tree,
         diagram_summary,
         diagram_paths,
