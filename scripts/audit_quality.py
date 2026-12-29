@@ -57,21 +57,6 @@ INCOMPLETE_ENDINGS = {
 }
 
 
-def is_safe_source_path(path: str) -> bool:
-    """Reject secrets, generated/vendor directories, locks and non-text assets."""
-    normalized = path.replace("\\", "/").lstrip("./")
-    if not normalized or normalized.startswith("/") or SENSITIVE_PATH.search(normalized):
-        return False
-    parts = [part.casefold() for part in PurePosixPath(normalized).parts]
-    if any(part in EXCLUDED_DIRS for part in parts):
-        return False
-    name = parts[-1]
-    if name in EXCLUDED_NAMES or name.endswith((".min.js", ".min.css", ".map")):
-        return False
-    suffix = PurePosixPath(name).suffix.casefold()
-    return suffix in SAFE_EXTENSIONS
-
-
 def _path_score(path: str) -> tuple[int, str]:
     normalized = path.replace("\\", "/")
     pure = PurePosixPath(normalized)
