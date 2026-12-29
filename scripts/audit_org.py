@@ -66,7 +66,8 @@ API_RETRIES = max(0, min(int(os.getenv("AUDIT_API_RETRIES", "1")), 6))
 FILE_INDEX_MAX_PATHS = max(20, min(int(os.getenv("AUDIT_FILE_INDEX_MAX_PATHS", "100")), 250))
 FILE_INDEX_MAX_CHARS = max(2000, min(int(os.getenv("AUDIT_FILE_INDEX_MAX_CHARS", "7000")), 12000))
 GITDIAGRAM_ENABLED = os.getenv("AUDIT_GITDIAGRAM_ENABLED", "true").strip().lower() == "true"
-GITDIAGRAM_MAX_CHARS = max(500, min(int(os.getenv("AUDIT_GITDIAGRAM_MAX_CHARS", "3500")), 6000))
+GITDIAGRAM_DISABLED_FOR_RUN = False
+GITDIAGRAM_MAX_CHARS = max(500, min(int(os.getenv("AUDIT_GITDIAGRAM_MAX_CHARS", "2500")), 4500))
 GITDIAGRAM_TIMEOUT = max(3, min(int(os.getenv("AUDIT_GITDIAGRAM_TIMEOUT", "10")), 20))
 DEFAULT_GEMINI_FALLBACK_MODEL_IDS = (
     "gemini-3.1-flash-lite",
@@ -198,7 +199,8 @@ def fetch_gitdiagram_context(
     known_paths: list[str],
 ) -> tuple[str, list[str]]:
     """Fetch GitDiagram's public Markdown overview as a best-effort architecture hint."""
-    if not GITDIAGRAM_ENABLED:
+    global GITDIAGRAM_DISABLED_FOR_RUN
+    if not GITDIAGRAM_ENABLED or GITDIAGRAM_DISABLED_FOR_RUN:
         return "", []
     diagram_url = f"https://gitdiagram.com/{quote(full_name, safe='/')}.md"
     try:
@@ -211,6 +213,8 @@ def fetch_gitdiagram_context(
             timeout=GITDIAGRAM_TIMEOUT,
         )
         if response.status_code != 200:
+            if response.status_code in {429, 500, 502, 503, 504}:
+                GITDIAGRAM_DISABLED_FOR_RUN = True
             print(f"GitDiagram unavailable for {full_name}: HTTP {response.status_code}; using GitHub tree")
             return "", []
         markdown = response.text[:100_000]
@@ -222,6 +226,7 @@ def fetch_gitdiagram_context(
         )
         return redact_sensitive_content(summary), preferred
     except requests.RequestException as exc:
+        GITDIAGRAM_DISABLED_FOR_RUN = True
         print(f"GitDiagram unavailable for {full_name}: {type(exc).__name__}; using GitHub tree")
         return "", []
 
