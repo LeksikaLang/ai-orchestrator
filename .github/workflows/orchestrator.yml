@@ -1,6 +1,9 @@
 name: AI Org Orchestrator
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -17,9 +20,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality-check:
+    name: Validate orchestrator and audit quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout orchestrator
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile Python modules
+        run: python -m compileall -q bot.py scripts tests
+
+      - name: Run audit quality tests
+        run: python -m unittest discover -s tests -v
+
   audit-org:
-    name: Audit organization
-    if: (github.event_name != 'repository_dispatch' || github.event.action == 'audit_org') && (github.event_name != 'schedule' || vars.AUDIT_ENABLED != 'false')
+    name: Audit repositories
+    needs: quality-check
+    if: (github.event_name == 'schedule' && vars.AUDIT_ENABLED != 'false') || github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'audit_org')
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -51,11 +74,15 @@ jobs:
           AUDIT_INCLUDE_README: ${{ vars.AUDIT_INCLUDE_README || 'false' }}
           AUDIT_DELAY_SECONDS: ${{ vars.AUDIT_DELAY_SECONDS || '8' }}
           AUDIT_MAX_REPOS: ${{ vars.AUDIT_MAX_REPOS || '150' }}
+          AUDIT_MAX_SOURCE_FILES: ${{ vars.AUDIT_MAX_SOURCE_FILES || '6' }}
+          AUDIT_SOURCE_FILE_CHARS: ${{ vars.AUDIT_SOURCE_FILE_CHARS || '7500' }}
+          AUDIT_SOURCE_TOTAL_CHARS: ${{ vars.AUDIT_SOURCE_TOTAL_CHARS || '28000' }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/audit_org.py
 
   apply-fix:
     name: Apply approved fix and open PR
+    needs: quality-check
     if: github.event_name == 'repository_dispatch' && github.event.action == 'apply_fix'
     runs-on: ubuntu-latest
     timeout-minutes: 90
