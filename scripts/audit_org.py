@@ -288,6 +288,7 @@ def analyze_repository(
     context: dict[str, Any],
     base_url: str,
     model_route: list[str],
+    unavailable_models: set[str],
 ) -> tuple[dict[str, Any] | None, str, str | None]:
     source_files = context.get("source_files") or {}
     if not source_files:
@@ -343,6 +344,7 @@ def analyze_repository(
         },
         timeout=(20, 120),
         model_ids=model_route,
+        unavailable_models=unavailable_models,
         max_retries=API_RETRIES,
         on_retry=lambda event: print(
             f"Provider router for {repo.get('full_name')}: {event}"
@@ -450,6 +452,7 @@ def main() -> None:
     sent = 0
     skipped = 0
     failed = 0
+    unavailable_models: set[str] = set()
     for repo in repos:
         full_name = repo.get("full_name", "")
         try:
@@ -458,7 +461,9 @@ def main() -> None:
                 f"Collected {len(context['source_files'])} source excerpts for {full_name}: "
                 f"{', '.join(context['source_files'].keys()) or 'none'}"
             )
-            recommendation, reason, used_model = analyze_repository(repo, context, base_url, model_route)
+            recommendation, reason, used_model = analyze_repository(
+                repo, context, base_url, model_route, unavailable_models
+            )
             if recommendation is None:
                 skipped += 1
                 print(f"Recommendation withheld for {full_name}: {reason}")
