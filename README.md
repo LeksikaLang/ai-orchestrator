@@ -10,6 +10,10 @@ The project combines GitHub Actions, a Telegram bot, and Aider. The bot controls
 
 ## What it does
 
+- Starts one-off coding tasks from Telegram: choose a public repository, type or dictate a prompt, review the transcript, then explicitly confirm dispatch.
+- Supports optional local/offline voice transcription with faster-whisper; no speech API key is required.
+- Applies a global Telegram Update allowlist before command, callback, and FSM routing; only allowlisted users in private chats are accepted.
+
 - Audits public, non-empty repositories from both `LeksikaLang` and `zmlsaggg`.
 - Always skips private repositories, forks, archived repositories, empty repositories, and repositories excluded in Telegram, even when the personal PAT has access to all repositories.
 - Sends one recommendation card per repository to Telegram.
@@ -25,7 +29,9 @@ Every recommendation must cite one to three exact source paths and include the o
 
 ## Telegram controls
 
-Start the local bot and send `/start` or `/menu`.
+The bot is locked to `TELEGRAM_ALLOWED_USER_IDS` at the raw Update middleware, before command/callback/FSM handlers. It accepts only private-chat updates from allowlisted Telegram user IDs. Set this variable before launching the bot; it fails closed if empty. Get your numeric ID from `@userinfobot` (the `/id` command is protected too).
+
+Before starting, set `TELEGRAM_ALLOWED_USER_IDS` in `.env` to your numeric Telegram user ID (get it from `@userinfobot`). The bot deliberately refuses to start with an empty allowlist. Then start the local bot and send `/start` or `/menu`.
 
 | Telegram control | What it does |
 |---|---|
@@ -37,7 +43,11 @@ Start the local bot and send `/start` or `/menu`.
 | Auto-audit on/off | Enables/disables the daily scheduled run |
 | README on/off | Controls whether a short README excerpt is sent to the audit model |
 
-Commands: `/start`, `/menu`, `/status`, `/id`, `/help`.
+Commands: `/start`, `/menu`, `/status`, `/id`, `/task`, `/help`.
+
+### Voice input
+
+Use `/task` or the **New task (text / voice)** button, select a repository, then send text or a Telegram voice note. The bot transcribes the note locally and shows a preview; GitHub Actions starts only after you press **Run**. Install the optional recognizer once with `python -m pip install -r requirements-voice.txt`. The first voice note downloads the `base` Whisper model; subsequent transcription runs on the bot PC's CPU. No additional API key is needed. Voice notes are limited to five minutes and 19 MB.
 
 ### Provider catalog
 
