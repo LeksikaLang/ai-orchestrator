@@ -276,7 +276,7 @@ class ProviderRetryTests(unittest.TestCase):
 
         def request_fn(url, *, json, **_kwargs):
             calls.append(json["model"])
-            return blocked
+            return blocked if "blocked.invalid" in url else FakeResponse(200)
 
         response, provider, model = post_with_provider_fallback(
             [
@@ -298,11 +298,11 @@ class ProviderRetryTests(unittest.TestCase):
             request_fn=request_fn,
             sleep_fn=lambda _seconds: None,
         )
-        self.assertEqual(response.status_code, 429) if provider == "blocked" else None
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(provider, "backup")
         self.assertEqual(model, "backup-model")
         self.assertEqual(unavailable, {"blocked::model-a", "blocked::model-b"})
-        self.assertEqual(calls, ["model-a"])
+        self.assertEqual(calls, ["model-a", "backup-model"])
 
     def test_provider_router_moves_to_next_vendor_after_rate_limit(self) -> None:
         calls: list[str] = []
