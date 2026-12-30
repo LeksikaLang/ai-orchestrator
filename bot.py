@@ -69,7 +69,7 @@ if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", ORCHESTRATOR_REPO):
     raise RuntimeError("ORCHESTRATOR_REPO must look like owner/repository")
 
 bot = Bot(token=TG_TOKEN)
-dp = Dispatcher(storage=MemoryStorage())
+dp = Dispatcher(storage=MemoryStorage(), disable_fsm=True)
 
 _REPORT_CACHE: dict[str, dict[str, Any]] = {}
 _REPORT_DECISIONS: dict[str, str] = {}
@@ -101,10 +101,15 @@ def allowed(user_id: int | None) -> bool:
 
 @dp.update.outer_middleware()
 async def telegram_allowlist_gate(handler, update: Update, data: dict[str, Any]):
-    """Reject every non-owner update before it reaches any bot handler or FSM."""
+    """Reject every non-owner update before it reaches FSM or any event handler."""
     if not is_authorized_private_update(update, ALLOWED_USER_IDS):
         return None
     return await handler(update, data)
+
+
+# Re-enable aiogram FSM only after the owner gate. Untrusted updates never reach it.
+dp.update.outer_middleware(dp.fsm)
+dp.shutdown.register(dp.fsm.close)
 
 
 def gh_request(method: str, path: str, *, json_body: dict[str, Any] | None = None) -> requests.Response:
@@ -1155,11 +1160,11 @@ async def maintenance_choose_frequency(callback: CallbackQuery, state: FSMContex
         await _maintenance_show_repo_picker(callback.message, state)
 
 
-@dp.message(MaintenanceState.waiting_schedule_text)
-async def maintenance_receive_schedule(message: Message, state: FSMContext) -> None:
-    if not allowed(message.from_user.id if message.from_user else None):
-        return
-    schedule_text = (message.text or "").strip()
+async def _submit_maintenance_schedule_text(
+    message: Message,
+    schedule_text: str,
+) -> None:
+    schedule_text = schedule_text.strip()
     if not 4 <= len(schedule_text) <= 1000:
         await message.answer("Опиши повторяющуюся периодичность длиной от 4 до 1000 символов.")
         return
@@ -1174,6 +1179,13 @@ async def maintenance_receive_schedule(message: Message, state: FSMContext) -> N
         await message.answer("🧠 Отправил формулировку ИИ. Он вернёт распознанное расписание и попросит подтверждение.")
     except Exception as exc:
         await message.answer(f"Не удалось отправить расписание на разбор: {type(exc).__name__}.")
+
+
+@dp.message(MaintenanceState.waiting_schedule_text, F.text)
+async def maintenance_receive_schedule(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    await _submit_maintenance_schedule_text(message, message.text or "")
 
 
 @dp.callback_query(F.data.startswith("mps:"))
@@ -2419,11 +2431,12 @@ async def submit_fix(
         return False
 
 
-@dp.message(EditPromptState.waiting_for_instruction, F.text)
-async def handle_custom_instruction(message: Message, state: FSMContext) -> None:
-    if not allowed(message.from_user.id if message.from_user else None):
-        return
-    instruction = (message.text or "").strip()
+async def _submit_custom_instruction(
+    message: Message,
+    state: FSMContext,
+    instruction: str,
+) -> None:
+    instruction = instruction.strip()
     if len(instruction) < 4:
         await message.answer("Добавь более подробную инструкцию (минимум 4 символа).")
         return
@@ -2440,7 +2453,6 @@ async def handle_custom_instruction(message: Message, state: FSMContext) -> None
     report_chat_id = data.get("report_chat_id")
     report_message_id = data.get("report_message_id")
     await state.clear()
-    # A callback is not available in a message handler; share the dispatch path directly.
     try:
         config = provider_config("c")
         provider = get_provider(config["slug"])
@@ -2486,8 +2498,15 @@ async def handle_custom_instruction(message: Message, state: FSMContext) -> None
                     message_id=report_message_id,
                     reply_markup=None,
                 )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         await message.answer(f"Не удалось отправить задачу: {type(exc).__name__}.")
+
+
+@dp.message(EditPromptState.waiting_for_instruction, F.text)
+async def handle_custom_instruction(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    await _submit_custom_instruction(message, state, message.text or "")
 
 
 @dp.message(F.voice)
@@ -2537,6 +2556,12 @@ async def receive_voice_task(message: Message, state: FSMContext) -> None:
         return
     if current_state == MaintenanceState.waiting_followup_prompt.state:
         await _submit_maintenance_followup_prompt(message, state, transcript)
+        return
+    if current_state == MaintenanceState.waiting_schedule_text.state:
+        await _submit_maintenance_schedule_text(message, transcript)
+        return
+    if current_state == EditPromptState.waiting_for_instruction.state:
+        await _submit_custom_instruction(message, state, transcript)
         return
 
     await message.answer(
