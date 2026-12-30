@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
+import json
 import os
 import re
+import zipfile
 from typing import Any
 
 import requests
@@ -24,6 +27,14 @@ from scripts.provider_catalog import (
     get_provider,
     provider_base_url,
     supported_providers,
+)
+
+from scripts.audit_report import (
+    format_report_detail,
+    format_report_page,
+    format_review_summary,
+    report_page_count,
+    report_page_items,
 )
 
 load_dotenv()
@@ -53,6 +64,9 @@ if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", ORCHESTRATOR_REPO):
 
 bot = Bot(token=TG_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
+
+_REPORT_CACHE: dict[str, dict[str, Any]] = {}
+_REPORT_DECISIONS: dict[str, str] = {}
 
 
 class EditPromptState(StatesGroup):
@@ -213,6 +227,117 @@ def parse_card(text: str) -> tuple[str, str]:
     else:
         audit = text.split("\n\nВыберите действие", 1)[0].strip()
     return repository, audit
+
+
+def load_audit_report(run_id: str) -> dict[str, Any]:
+    """Download the JSON report from the Actions artifact associated with a run."""
+    if not re.fullmatch(r"\d{5,20}", str(run_id)):
+        raise ValueError("Некорректный номер запуска аудита")
+    if run_id in _REPORT_CACHE:
+        return _REPORT_CACHE[run_id]
+
+    artifacts = gh_request(
+        "GET", f"{repo_api_path()}/actions/runs/{run_id}/artifacts?per_page=100"
+    ).json().get("artifacts", [])
+    expected_name = f"audit-report-{run_id}"
+    artifact = next(
+        (
+            entry for entry in artifacts
+            if entry.get("name") == expected_name and not entry.get("expired")
+        ),
+        None,
+    )
+    if not artifact:
+        raise LookupError("Артефакт отчёта ещё не опубликован или уже истёк")
+    response = requests.get(
+        artifact["archive_download_url"],
+        headers=GH_HEADERS,
+        timeout=60,
+    )
+    response.raise_for_status()
+    try:
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            member = next(
+                name for name in archive.namelist()
+                if name.rsplit("/", 1)[-1] == "audit-report.json"
+            )
+            report = json.loads(archive.read(member).decode("utf-8"))
+    except (StopIteration, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Не удалось прочитать JSON из артефакта аудита") from exc
+    if not isinstance(report, dict) or str(report.get("run_id")) != run_id:
+        raise ValueError("Содержимое отчёта не совпадает с Actions run")
+    _REPORT_CACHE[run_id] = report
+    # Bound memory usage in the long-running polling bot.
+    while len(_REPORT_CACHE) > 12:
+        _REPORT_CACHE.pop(next(iter(_REPORT_CACHE)))
+    return report
+
+
+def report_keyboard(run_id: str, report: dict[str, Any], page: int) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for index, item in report_page_items(report, page):
+        decision = _REPORT_DECISIONS.get(f"{run_id}:{index}")
+        if decision:
+            continue
+        if item.get("status") == "recommendation":
+            rows.append([
+                InlineKeyboardButton(text="🔍", callback_data=f"detail:{run_id}:{index}"),
+                InlineKeyboardButton(text="✅", callback_data=f"apply:{run_id}:{index}:{page}"),
+                InlineKeyboardButton(text="🚫", callback_data=f"reject:{run_id}:{index}:{page}"),
+                InlineKeyboardButton(text="✏️", callback_data=f"custom:{run_id}:{index}:{page}"),
+            ])
+        else:
+            rows.append([
+                InlineKeyboardButton(text="🔍", callback_data=f"detail:{run_id}:{index}"),
+            ])
+
+    page_count = report_page_count(report)
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(
+            text="⬅️", callback_data=f"report:{run_id}:{page - 1}"
+        ))
+    if page + 1 < page_count:
+        navigation.append(InlineKeyboardButton(
+            text=f"{page + 1}/{page_count}", callback_data=f"report:{run_id}:{page}"
+        ))
+        navigation.append(InlineKeyboardButton(
+            text="➡️", callback_data=f"report:{run_id}:{page + 1}"
+        ))
+    if navigation:
+        rows.append(navigation)
+    rows.append([InlineKeyboardButton(text="🤖", callback_data=f"review:{run_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def detail_keyboard(run_id: str, index: int, page: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅", callback_data=f"apply:{run_id}:{index}:d"),
+            InlineKeyboardButton(text="🚫", callback_data=f"reject:{run_id}:{index}:d"),
+            InlineKeyboardButton(text="✏️", callback_data=f"custom:{run_id}:{index}:d"),
+        ],
+        [InlineKeyboardButton(text="✖️", callback_data=f"close:{run_id}:{index}")],
+    ])
+
+
+def report_fix_prompt(item: dict[str, Any]) -> str:
+    recommendation = item.get("recommendation") or {}
+    evidence = "\n".join(
+        f"- {entry.get('path', '')}: {entry.get('detail', '')}"
+        for entry in recommendation.get("evidence", [])[:3]
+    )
+    review = item.get("review") or {}
+    return (
+        f"🎯 {recommendation.get('title', '')}\n\n"
+        f"Проблема: {recommendation.get('problem', '')}\n\n"
+        f"Подтверждение:\n{evidence}\n\n"
+        f"Предлагаемое изменение: {recommendation.get('change', '')}\n\n"
+        f"Проверка: {recommendation.get('verification', '')}\n"
+        f"Уверенность первичного аудита: {recommendation.get('confidence', 0)}\n\n"
+        f"Независимое мнение: {(review.get('verdict') or 'verify')}. "
+        f"{review.get('reason', '')}"
+    )
 
 
 def role_prefix(role: str) -> str:
@@ -901,6 +1026,183 @@ async def toggle_ignored_repo(callback: CallbackQuery) -> None:
         await callback.answer(f"Не удалось изменить список: {type(exc).__name__}", show_alert=True)
 
 
+@dp.callback_query(F.data.startswith("report:"))
+async def show_report_page(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        _, run_id, page_value = callback.data.split(":", 2)
+        report = load_audit_report(run_id)
+        page = max(0, min(int(page_value), report_page_count(report) - 1))
+        if isinstance(callback.message, Message):
+            await callback.message.edit_text(
+                format_report_page(report, page),
+                parse_mode=ParseMode.HTML,
+                reply_markup=report_keyboard(run_id, report, page),
+                disable_web_page_preview=True,
+            )
+        await callback.answer()
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Отчёт недоступен: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("detail:"))
+async def show_report_detail(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        _, run_id, index_value = callback.data.split(":", 2)
+        report = load_audit_report(run_id)
+        index = int(index_value)
+        item = report["items"][index]
+        page = index // 8
+        if isinstance(callback.message, Message):
+            await callback.message.answer(
+                format_report_detail(report, index),
+                parse_mode=ParseMode.HTML,
+                reply_markup=(
+                    detail_keyboard(run_id, index, page)
+                    if item.get("status") == "recommendation"
+                    else InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(
+                            text="✖️", callback_data=f"close:{run_id}:{index}"
+                        )
+                    ]])
+                ),
+                disable_web_page_preview=True,
+            )
+        await callback.answer()
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Детали недоступны: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("review:"))
+async def show_report_review(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        _, run_id = callback.data.split(":", 1)
+        report = load_audit_report(run_id)
+        if isinstance(callback.message, Message):
+            await callback.message.answer(
+                format_review_summary(report),
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="⬅️", callback_data=f"report:{run_id}:0")
+                ]]),
+                disable_web_page_preview=True,
+            )
+        await callback.answer()
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Сводка недоступна: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("close:"))
+async def close_report_detail(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    if isinstance(callback.message, Message):
+        await callback.message.delete()
+    await callback.answer("Закрыто")
+
+
+async def _report_action_context(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    if len(parts) != 4:
+        raise ValueError("Некорректная команда отчёта")
+    action, run_id, index_value, origin = parts
+    if action not in {"apply", "reject", "custom"} or (origin != "d" and not origin.isdigit()):
+        raise ValueError("Неизвестное действие отчёта")
+    report = load_audit_report(run_id)
+    index = int(index_value)
+    if not 0 <= index < len(report.get("items", [])):
+        raise ValueError("Элемент отчёта не найден")
+    item = report["items"][index]
+    if item.get("status") != "recommendation":
+        raise ValueError("У этого репозитория нет предложения для изменения")
+    repository = str(item.get("repository", ""))
+    owner = repository.split("/", 1)[0].casefold()
+    if owner not in {ORG_NAME.casefold(), PERSONAL_OWNER.casefold()}:
+        raise ValueError("Репозиторий не принадлежит разрешённым владельцам")
+    if origin != "d":
+        _ = int(origin)
+    return run_id, index, origin, report, item, repository
+
+
+@dp.callback_query(F.data.startswith("apply:"))
+async def apply_report_recommendation(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        run_id, index, origin, report, item, repository = await _report_action_context(callback, state)
+        success = await submit_fix(
+            callback,
+            repository,
+            report_fix_prompt(item),
+            None,
+            clear_keyboard=(origin == "d"),
+        )
+        if success:
+            _REPORT_DECISIONS[f"{run_id}:{index}"] = "queued"
+            if origin != "d" and isinstance(callback.message, Message):
+                await callback.message.edit_reply_markup(
+                    reply_markup=report_keyboard(run_id, report, int(origin))
+                )
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Не удалось обработать предложение: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("reject:"))
+async def reject_report_recommendation(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        run_id, index, origin, report, _item, _repository = await _report_action_context(callback, state)
+        _REPORT_DECISIONS[f"{run_id}:{index}"] = "rejected"
+        if origin != "d" and isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(
+                reply_markup=report_keyboard(run_id, report, int(origin))
+            )
+        elif isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.answer("Отклонено")
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Не удалось отклонить: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("custom:"))
+async def custom_report_recommendation(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        run_id, index, origin, _report, item, repository = await _report_action_context(callback, state)
+        await state.set_state(EditPromptState.waiting_for_instruction)
+        await state.update_data(
+            repository=repository,
+            audit=report_fix_prompt(item),
+            report_run_id=run_id,
+            report_index=index,
+            report_origin=origin,
+            report_chat_id=callback.message.chat.id if isinstance(callback.message, Message) else None,
+            report_message_id=callback.message.message_id if isinstance(callback.message, Message) else None,
+        )
+        if isinstance(callback.message, Message):
+            await callback.message.answer(
+                f"✏️ Дополнительные указания для <code>{html.escape(repository)}</code>:",
+                parse_mode=ParseMode.HTML,
+            )
+        await callback.answer()
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Не удалось открыть инструкции: {type(exc).__name__}", show_alert=True)
+
+
 @dp.callback_query(F.data.in_({"run", "reject", "custom"}))
 async def handle_audit_card(callback: CallbackQuery, state: FSMContext) -> None:
     if not allowed(callback.from_user.id):
@@ -941,7 +1243,8 @@ async def submit_fix(
     repository: str,
     audit: str,
     custom_instruction: str | None,
-) -> None:
+    clear_keyboard: bool = True,
+) -> bool:
     try:
         config = provider_config("c")
         provider = get_provider(config["slug"])
@@ -984,7 +1287,8 @@ async def submit_fix(
         })
         if status == 204:
             if callback.message:
-                await callback.message.edit_reply_markup(reply_markup=None)
+                if clear_keyboard:
+                    await callback.message.edit_reply_markup(reply_markup=None)
                 await callback.message.answer(
                     f"⏳ Задание для <code>{html.escape(repository)}</code> передано в GitHub Actions.\n"
                     f"Провайдер: {html.escape(config['name'])} / <code>{html.escape(model_id)}</code>.\n"
@@ -992,10 +1296,12 @@ async def submit_fix(
                     parse_mode=ParseMode.HTML,
                 )
             await callback.answer("GitHub Actions запущен")
-        else:
-            await callback.answer(f"GitHub API вернул HTTP {status}", show_alert=True)
+            return True
+        await callback.answer(f"GitHub API вернул HTTP {status}", show_alert=True)
+        return False
     except Exception as exc:  # noqa: BLE001
         await callback.answer(f"Не удалось запустить: {type(exc).__name__}", show_alert=True)
+        return False
 
 
 @dp.message(EditPromptState.waiting_for_instruction)
@@ -1013,6 +1319,11 @@ async def handle_custom_instruction(message: Message, state: FSMContext) -> None
     data = await state.get_data()
     repository = str(data.get("repository", ""))
     audit = str(data.get("audit", ""))
+    report_run_id = str(data.get("report_run_id", ""))
+    report_index = data.get("report_index")
+    report_origin = str(data.get("report_origin", ""))
+    report_chat_id = data.get("report_chat_id")
+    report_message_id = data.get("report_message_id")
     await state.clear()
     # A callback is not available in a message handler; share the dispatch path directly.
     try:
@@ -1033,16 +1344,33 @@ async def handle_custom_instruction(message: Message, state: FSMContext) -> None
             "тесты/сборку и укажи точные результаты. Если проверку выполнить нельзя, сообщи об этом. "
             "Открой PR только при наличии подтверждённого изменения."
         )
-        dispatch_event("apply_fix", {
+        status = dispatch_event("apply_fix", {
             "repo": repository,
             "prompt": prompt[:12000],
             "provider_slug": config["slug"],
             "model_id": config["model"],
         })
+        if status != 204:
+            raise RuntimeError(f"GitHub API returned HTTP {status}")
         await message.answer(
             f"✅ Задача для <code>{html.escape(repository)}</code> отправлена в GitHub Actions.",
             parse_mode=ParseMode.HTML,
         )
+        if report_run_id and report_index is not None:
+            _REPORT_DECISIONS[f"{report_run_id}:{int(report_index)}"] = "custom"
+            if report_chat_id and report_message_id and report_origin != "d":
+                report = load_audit_report(report_run_id)
+                await bot.edit_message_reply_markup(
+                    chat_id=report_chat_id,
+                    message_id=report_message_id,
+                    reply_markup=report_keyboard(report_run_id, report, int(report_origin)),
+                )
+            elif report_chat_id and report_message_id:
+                await bot.edit_message_reply_markup(
+                    chat_id=report_chat_id,
+                    message_id=report_message_id,
+                    reply_markup=None,
+                )
     except Exception as exc:  # noqa: BLE001
         await message.answer(f"Не удалось отправить задачу: {type(exc).__name__}.")
 
