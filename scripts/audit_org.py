@@ -14,7 +14,7 @@ from urllib.parse import quote
 import requests
 
 try:
-    from scripts.provider_catalog import get_provider, get_model, provider_base_url
+    from scripts.provider_catalog import get_provider, get_model, provider_base_url, chat_models
     from scripts.audit_quality import (
         build_compact_file_tree,
         compact_gitdiagram_summary,
@@ -29,9 +29,9 @@ try:
         validate_recommendation,
         SEMANTIC_REVIEW_RULES,
     )
-    from scripts.provider_retry import ModelRoutingError, post_with_model_fallback
+    from scripts.provider_retry import ModelRoutingError, post_with_provider_fallback
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
-    from provider_catalog import get_provider, get_model, provider_base_url
+    from provider_catalog import get_provider, get_model, provider_base_url, chat_models
     from audit_quality import (
         build_compact_file_tree,
         compact_gitdiagram_summary,
@@ -46,7 +46,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         validate_recommendation,
         SEMANTIC_REVIEW_RULES,
     )
-    from provider_retry import ModelRoutingError, post_with_model_fallback
+    from provider_retry import ModelRoutingError, post_with_provider_fallback
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
 PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
@@ -61,6 +61,7 @@ API_KEY = (
     or os.getenv("GEMINI_API_KEY")
     or ""
 )
+FREE_LLM_KEYS_JSON = os.getenv("FREE_LLM_KEYS_JSON", "").strip()
 INCLUDE_README = os.getenv("AUDIT_INCLUDE_README", "false").strip().lower() == "true"
 DELAY_SECONDS = max(0, min(int(os.getenv("AUDIT_DELAY_SECONDS", "8")), 120))
 MAX_REPOS = max(1, min(int(os.getenv("AUDIT_MAX_REPOS", "150")), 500))
@@ -476,6 +477,78 @@ def configured_audit_model_route(provider: dict[str, Any]) -> list[str]:
         else:
             print(f"Audit fallback skipped: {model_id} is not in the selected provider catalog")
     return route
+
+
+def load_imported_free_llm_keys() -> dict[str, str]:
+    """Parse only the compact provider→key secret; never log secret values."""
+    if not FREE_LLM_KEYS_JSON:
+        return {}
+    try:
+        payload = json.loads(FREE_LLM_KEYS_JSON)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("FREE_LLM_KEYS_JSON is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("FREE_LLM_KEYS_JSON must be a provider-to-key object")
+    result: dict[str, str] = {}
+    for raw_slug, raw_key in payload.items():
+        slug = str(raw_slug).strip()
+        key = str(raw_key).strip() if isinstance(raw_key, str) else ""
+        if slug and key and len(key) <= 4000:
+            result[slug] = key
+    return result
+
+
+def build_audit_provider_routes(primary_provider: dict[str, Any]) -> list[dict[str, Any]]:
+    """Gemini/selected provider first, then enabled free vendors from AI Monster."""
+    imported = load_imported_free_llm_keys()
+    routes: list[dict[str, Any]] = []
+    primary_key = API_KEY or imported.pop(PROVIDER_SLUG, "")
+    if primary_key:
+        if not get_model(primary_provider, MODEL_ID):
+            raise RuntimeError(
+                f"Model {MODEL_ID} is not available for {PROVIDER_SLUG}"
+            )
+        routes.append({
+            "slug": PROVIDER_SLUG,
+            "name": primary_provider.get("name", PROVIDER_SLUG),
+            "base_url": provider_base_url(primary_provider),
+            "api_key": primary_key,
+            "model_ids": configured_audit_model_route(primary_provider),
+        })
+
+    free_tiers = {"truly_free", "rate_limited_free"}
+    for slug, key in imported.items():
+        provider = get_provider(slug)
+        if not provider or provider.get("free_tier") not in free_tiers:
+            print(f"Imported provider skipped (unsupported or not permanent-free): {slug}")
+            continue
+        models = [model["id"] for model in chat_models(provider)[:3]]
+        if not models:
+            continue
+        routes.append({
+            "slug": str(provider["slug"]),
+            "name": str(provider.get("name") or provider["slug"]),
+            "base_url": provider_base_url(provider),
+            "api_key": key,
+            "model_ids": models,
+        })
+
+    # One provider should never be routed twice, even if it appeared in both sources.
+    unique: dict[str, dict[str, Any]] = {}
+    for route in routes:
+        unique.setdefault(str(route["slug"]).casefold(), route)
+    routes = list(unique.values())
+    if not routes:
+        raise RuntimeError(
+            "No usable audit API keys found. Add AUDIT_API_KEY or import enabled free providers from AI Monster."
+        )
+    print(
+        "Audit provider order: "
+        + " -> ".join(
+            f"{route['slug']} ({len(route['model_ids'])} models)" for route in routes
+        )
+    )
+    return routes
 
 
 def analyze_repository(
