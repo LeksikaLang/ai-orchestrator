@@ -28,6 +28,7 @@ try:
         select_file_index_paths,
         select_source_paths,
         validate_recommendation,
+        SEMANTIC_REVIEW_RULES,
     )
     from scripts.provider_retry import ModelRoutingError, post_with_model_fallback
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
@@ -44,6 +45,7 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         select_file_index_paths,
         select_source_paths,
         validate_recommendation,
+        SEMANTIC_REVIEW_RULES,
     )
     from provider_retry import ModelRoutingError, post_with_model_fallback
 
@@ -265,6 +267,9 @@ def select_files_for_audit(
         "реальную реализацию ключевого поведения, связанный handler/API/модуль, при необходимости "
         "тест и конфигурацию. Не выбирай lock-файлы, документацию, сгенерированный код или секреты. "
         "Старайся покрыть связанный поток выполнения, а не брать несколько несвязанных entrypoint-файлов. "
+        "Если аудит касается исключения, сетевого запроса или частичных результатов, обязательно выбери "
+        "вызывающий модуль/handler/UI-границу, где ошибка или результат обрабатывается; по возможности "
+        "добавь соответствующий тест. Не заполняй лимит несвязанными entrypoint-файлами. "
         "Если проект маленький, выбери меньше файлов. Верни только JSON: "
         '{"paths":["точный/путь/из/дерева"],"focus":"краткое описание выбранного потока"}.'
     )
@@ -510,7 +515,8 @@ def analyze_repository(
         "Для recommendation: title 8–110 символов; problem 35–650; change 35–650; "
         "verification 12–300; evidence 1–3 файла; confidence от 0 до 1. "
         "Пиши по-русски, законченными фразами. Уверенность должна отражать силу доказательств, "
-        "а не желание непременно выдать совет."
+        "а не желание непременно выдать совет.\n\n"
+        + SEMANTIC_REVIEW_RULES
     )
     response, used_model = post_with_model_fallback(
         f"{base_url}/chat/completions",
