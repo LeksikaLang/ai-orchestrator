@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -57,7 +58,7 @@ def _master_key(home: Path, environ: dict[str, str]) -> bytes:
     raw = key_path.read_text(encoding="utf-8").strip()
     try:
         key = base64.b64decode(raw, validate=True)
-    except (ValueError, base64.binascii.Error) as exc:
+    except (ValueError, binascii.Error) as exc:
         raise ValueError("AI Monster master.key is not valid base64") from exc
     if len(key) != 32:
         raise ValueError("AI Monster master.key must decode to 32 bytes")
