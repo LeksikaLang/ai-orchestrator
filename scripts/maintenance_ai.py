@@ -99,10 +99,17 @@ def ask_model(system: str, prompt: str) -> str:
 def send_telegram(chat_id: str, text: str, keyboard: list[list[dict[str, str]]]) -> None:
     if not TG_TOKEN:
         raise RuntimeError("TG_BOT_TOKEN is missing")
+    message_payload = {
+        "chat_id": chat_id,
+        "text": text[:3900],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if keyboard:
+        message_payload["reply_markup"] = {"inline_keyboard": keyboard}
     response = requests.post(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-        json={"chat_id": chat_id, "text": text[:3900], "parse_mode": "HTML",
-              "reply_markup": {"inline_keyboard": keyboard}, "disable_web_page_preview": True},
+        json=message_payload,
         timeout=30,
     )
     response.raise_for_status()
