@@ -30,7 +30,7 @@ def find_aimonster_home(
 ) -> Path:
     """Follow AI Monster's own home selection, including legacy .free-llm installs."""
     env = environ if environ is not None else os.environ
-    override = str(env.get("FREE_LLM_HOME") or "").strip()
+    override = str(env.get("FREE_LLM_HOME") or env.get("AIMONSTER_HOME") or "").strip()
     if override:
         return Path(override).expanduser()
 
