@@ -69,13 +69,13 @@ jobs:
         run: python -m pip install --upgrade requests "croniter>=2,<7"
       - name: Dispatch due repositories (one at a time)
         env:
-          ORCHESTRATOR_REPO: ${ github.repository }}
-          ORG_NAME: ${ vars.ORG_NAME || 'leksikalang' }}
-          PERSONAL_OWNER: ${ vars.PERSONAL_OWNER || 'zmlsaggg' }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          CODING_PROVIDER_SLUG: ${ vars.CODING_PROVIDER_SLUG || 'google-ai-studio' }}
-          CODING_MODEL_ID: ${ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
+          ORCHESTRATOR_REPO: ${{ github.repository }}
+          ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          CODING_PROVIDER_SLUG: ${{ vars.CODING_PROVIDER_SLUG || 'google-ai-studio' }}
+          CODING_MODEL_ID: ${{ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
           MAINTENANCE_DISPATCH_LIMIT: "1"
           GITHUB_API_URL: https://api.github.com
         run: python scripts/maintenance_scheduler.py
@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: ai-maintenance-helper-${ github.event.client_payload.user_id || github.event.client_payload.draft_id || github.run_id }}
+      group: ai-maintenance-helper-${{ github.event.client_payload.user_id || github.event.client_payload.draft_id || github.run_id }}
       queue: max
     steps:
       - name: Checkout orchestrator
@@ -99,15 +99,15 @@ jobs:
         run: python -m pip install --upgrade requests "croniter>=2,<7"
       - name: Run AI schedule/prompt helper
         env:
-          ORCHESTRATOR_REPO: ${ github.repository }}
-          ORG_NAME: ${ vars.ORG_NAME || 'leksikalang' }}
-          PERSONAL_OWNER: ${ vars.PERSONAL_OWNER || 'zmlsaggg' }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TG_BOT_TOKEN: ${ secrets.TG_BOT_TOKEN }}
-          CODING_API_KEY: ${ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
-          CODING_BASE_URL: ${ vars.CODING_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
-          CODING_MODEL_ID: ${ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
+          ORCHESTRATOR_REPO: ${{ github.repository }}
+          ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          CODING_API_KEY: ${{ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
+          CODING_BASE_URL: ${{ vars.CODING_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          CODING_MODEL_ID: ${{ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/maintenance_ai.py
 
@@ -132,23 +132,23 @@ jobs:
       - name: Validate target repository, prompt and model
         id: validate
         env:
-          ORG_NAME: ${ vars.ORG_NAME || 'leksikalang' }}
-          PERSONAL_OWNER: ${ vars.PERSONAL_OWNER || 'zmlsaggg' }}
-          IGNORED_REPOS: ${ vars.IGNORED_REPOS || 'ai-orchestrator,.github' }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
+          ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
+          IGNORED_REPOS: ${{ vars.IGNORED_REPOS || 'ai-orchestrator,.github' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
           GITHUB_API_URL: https://api.github.com
-          CODING_PROVIDER_SLUG: ${ vars.CODING_PROVIDER_SLUG || 'google-ai-studio' }}
-          CODING_MODEL_ID: ${ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
+          CODING_PROVIDER_SLUG: ${{ vars.CODING_PROVIDER_SLUG || 'google-ai-studio' }}
+          CODING_MODEL_ID: ${{ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
         run: python scripts/validate_dispatch.py
 
       - name: Clone target repository and create isolated maintenance branch
         env:
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TARGET_TOKEN_KIND: ${ steps.validate.outputs.target_token_kind }}
-          TARGET_REPO: ${ steps.validate.outputs.target_repo }}
-          GH_RUN_ID: ${ github.run_id }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
+          TARGET_REPO: ${{ steps.validate.outputs.target_repo }}
+          GH_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           if [ "$TARGET_TOKEN_KIND" = "personal" ]; then
@@ -175,10 +175,10 @@ jobs:
       - name: Apply the requested maintenance with Aider
         working-directory: target_repo
         env:
-          OPENAI_API_BASE: ${ steps.validate.outputs.base_url }}
-          OPENAI_API_KEY: ${ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
-          MODEL_ID: ${ steps.validate.outputs.model_id }}
-          PROMPT_B64: ${ steps.validate.outputs.prompt_b64 }}
+          OPENAI_API_BASE: ${{ steps.validate.outputs.base_url }}
+          OPENAI_API_KEY: ${{ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
+          MODEL_ID: ${{ steps.validate.outputs.model_id }}
+          PROMPT_B64: ${{ steps.validate.outputs.prompt_b64 }}
           AIDER_AUTO_LINT: "0"
           AIDER_AUTO_TEST: "0"
         run: |
@@ -223,10 +223,10 @@ jobs:
         id: commit
         working-directory: target_repo
         env:
-          BRANCH: ${ env.BRANCH }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TARGET_TOKEN_KIND: ${ steps.validate.outputs.target_token_kind }}
+          BRANCH: ${{ env.BRANCH }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
         run: |
           set -euo pipefail
           git diff --check
@@ -253,16 +253,16 @@ jobs:
         if: steps.commit.outputs.changed == 'true'
         working-directory: target_repo
         env:
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TARGET_TOKEN_KIND: ${ steps.validate.outputs.target_token_kind }}
-          BRANCH: ${ env.BRANCH }}
-          BASE_BRANCH: ${ env.BASE_BRANCH }}
-          TARGET_REPO: ${ steps.validate.outputs.target_repo }}
-          PROVIDER: ${ steps.validate.outputs.provider_name }}
-          MODEL_ID: ${ steps.validate.outputs.model_id }}
-          TASK_SOURCE: ${ github.event.client_payload.task_source || 'scheduled' }}
-          SCHEDULE_SLOT: ${ github.event.client_payload.schedule_slot || 'manual' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TARGET_TOKEN_KIND: ${{ steps.validate.outputs.target_token_kind }}
+          BRANCH: ${{ env.BRANCH }}
+          BASE_BRANCH: ${{ env.BASE_BRANCH }}
+          TARGET_REPO: ${{ steps.validate.outputs.target_repo }}
+          PROVIDER: ${{ steps.validate.outputs.provider_name }}
+          MODEL_ID: ${{ steps.validate.outputs.model_id }}
+          TASK_SOURCE: ${{ github.event.client_payload.task_source || 'scheduled' }}
+          SCHEDULE_SLOT: ${{ github.event.client_payload.schedule_slot || 'manual' }}
         run: |
           set -euo pipefail
           if [ "$TARGET_TOKEN_KIND" = "personal" ]; then
@@ -293,19 +293,19 @@ jobs:
       - name: Send the Telegram maintenance report
         if: steps.open-pr.outputs.url != ''
         env:
-          ORCHESTRATOR_REPO: ${ github.repository }}
-          ORG_NAME: ${ vars.ORG_NAME || 'leksikalang' }}
-          PERSONAL_OWNER: ${ vars.PERSONAL_OWNER || 'zmlsaggg' }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TG_BOT_TOKEN: ${ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${ secrets.TG_CHAT_ID }}
-          CODING_API_KEY: ${ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
-          CODING_BASE_URL: ${ vars.CODING_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
-          CODING_MODEL_ID: ${ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
-          PR_URL: ${ steps.open-pr.outputs.url }}
-          GITHUB_RUN_ID: ${ github.run_id }}
-          GITHUB_EVENT_PATH: ${ github.event_path }}
+          ORCHESTRATOR_REPO: ${{ github.repository }}
+          ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CODING_API_KEY: ${{ secrets.CODING_API_KEY || secrets.LLM_API_KEY || secrets.GEMINI_API_KEY }}
+          CODING_BASE_URL: ${{ vars.CODING_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          CODING_MODEL_ID: ${{ vars.CODING_MODEL_ID || 'gemini-3.8-flash' }}
+          PR_URL: ${{ steps.open-pr.outputs.url }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/send_maintenance_report.py
 
@@ -325,14 +325,14 @@ jobs:
         run: python -m pip install --upgrade requests
       - name: Validate report ownership and apply the requested PR action
         env:
-          ORCHESTRATOR_REPO: ${ github.repository }}
-          ORG_NAME: ${ vars.ORG_NAME || 'leksikalang' }}
-          PERSONAL_OWNER: ${ vars.PERSONAL_OWNER || 'zmlsaggg' }}
-          GH_PAT: ${ secrets.GH_PAT }}
-          GH_PERSONAL_PAT: ${ secrets.GH_PERSONAL_PAT }}
-          TG_BOT_TOKEN: ${ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${ secrets.TG_CHAT_ID }}
-          GITHUB_RUN_ID: ${ github.run_id }}
-          GITHUB_EVENT_PATH: ${ github.event_path }}
+          ORCHESTRATOR_REPO: ${{ github.repository }}
+          ORG_NAME: ${{ vars.ORG_NAME || 'leksikalang' }}
+          PERSONAL_OWNER: ${{ vars.PERSONAL_OWNER || 'zmlsaggg' }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_PERSONAL_PAT: ${{ secrets.GH_PERSONAL_PAT }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
           GITHUB_API_URL: https://api.github.com
         run: python scripts/maintenance_pr_action.py
