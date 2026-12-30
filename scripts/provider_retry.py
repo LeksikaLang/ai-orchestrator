@@ -229,3 +229,117 @@ def post_with_model_fallback(
             previous_model = model_id
 
     raise ModelRoutingError("All audit models failed: " + "; ".join(failures))
+
+
+def _route_model_key(provider_slug: str, model_id: str) -> str:
+    return f"{provider_slug.casefold()}::{model_id}"
+
+
+def post_with_provider_fallback(
+    routes: list[dict[str, Any]],
+    *,
+    json_body: dict[str, Any],
+    unavailable_models: set[str] | None = None,
+    timeout: int | tuple[int, int] = 120,
+    max_retries: int = 1,
+    base_delay_seconds: float = 4.0,
+    max_delay_seconds: float = 45.0,
+    request_fn: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    on_retry: Callable[[str], None] | None = None,
+    on_fallback: Callable[[str, str, str], None] | None = None,
+) -> tuple[Any, str, str]:
+    """Route across independent providers after their model routes are exhausted."""
+    unavailable = unavailable_models if unavailable_models is not None else set()
+    failures: list[str] = []
+
+    for route in routes:
+        slug = str(route.get("slug") or "").strip()
+        base_url = str(route.get("base_url") or "").rstrip("/")
+        api_key = str(route.get("api_key") or "")
+        model_ids = list(dict.fromkeys(
+            str(model).strip()
+            for model in route.get("model_ids", [])
+            if isinstance(model, str) and model.strip()
+        ))
+        if not slug or not base_url.startswith("https://") or not api_key or not model_ids:
+            continue
+
+        route_unavailable = {
+            model for model in model_ids
+            if _route_model_key(slug, model) in unavailable
+        }
+        remaining = [model for model in model_ids if model not in route_unavailable]
+        if not remaining:
+            failures.append(f"{slug}: all configured models are unavailable for this run")
+            continue
+
+        try:
+            response, used_model = post_with_model_fallback(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
+                },
+                json_body=json_body,
+                model_ids=remaining,
+                unavailable_models=route_unavailable,
+                timeout=timeout,
+                max_retries=max_retries,
+                base_delay_seconds=base_delay_seconds,
+                max_delay_seconds=max_delay_seconds,
+                request_fn=request_fn,
+                sleep_fn=sleep_fn,
+                on_retry=(
+                    (lambda event, provider=slug: on_retry(f"{provider}: {event}"))
+                    if on_retry else None
+                ),
+                on_fallback=(
+                    (
+                        lambda previous, current, reason, provider=slug:
+                        on_fallback(
+                            f"{provider}/{previous}",
+                            f"{provider}/{current}",
+                            reason,
+                        )
+                    ) if on_fallback else None
+                ),
+            )
+            unavailable.update(
+                _route_model_key(slug, model)
+                for model in route_unavailable
+            )
+            return response, slug, used_model
+        except ModelRoutingError as exc:
+            if "Project-wide quota/billing block" in str(exc):
+                # A project-wide block applies to every model on this provider, not only
+                # the individual model that happened to report it first.
+                route_unavailable.update(model_ids)
+            unavailable.update(
+                _route_model_key(slug, model)
+                for model in route_unavailable
+            )
+            failures.append(f"{slug}: {str(exc)[:650]}")
+            if on_fallback:
+                on_fallback(slug, "next-provider", str(exc)[:350])
+            continue
+        except requests.HTTPError as exc:
+            response = getattr(exc, "response", None)
+            status = int(getattr(response, "status_code", 0) or 0)
+            detail = _provider_error_detail(response) if response is not None else str(exc)
+            # Invalid/restricted credentials or an incompatible endpoint should not block other vendors.
+            if 400 <= status < 500:
+                unavailable.update(
+                    _route_model_key(slug, model)
+                    for model in remaining
+                )
+                failures.append(f"{slug}: HTTP {status}: {detail[:350]}")
+                if on_retry:
+                    on_retry(f"{slug}: skipped after HTTP {status}; trying another provider")
+                continue
+            raise
+
+    raise ModelRoutingError(
+        "All configured audit providers failed: " + "; ".join(failures)
+    )

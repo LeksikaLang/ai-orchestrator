@@ -36,6 +36,7 @@ from scripts.audit_report import (
     report_page_count,
     report_page_items,
 )
+from scripts.aimonster_keys import load_aimonster_keys
 
 load_dotenv()
 
@@ -368,6 +369,10 @@ def main_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🗝 Ключ кодера", callback_data="key:c"),
         ],
         [
+            InlineKeyboardButton(text="🔑 Импорт AI Monster / Free LLM", callback_data="keys:import"),
+            InlineKeyboardButton(text="🧹 Удалить импорт", callback_data="keys:clear"),
+        ],
+        [
             InlineKeyboardButton(text="🧹 Удалить ключ аудита", callback_data="keyclear:a"),
             InlineKeyboardButton(text="🧹 Удалить ключ кодера", callback_data="keyclear:c"),
         ],
@@ -492,6 +497,25 @@ def status_text() -> str:
     secret_names = action_secret_names()
     providers = supported_providers()
     model_count = sum(len(chat_models(provider)) for provider in providers)
+    imported_slugs = [
+        item.strip()
+        for item in get_variable("FREE_LLM_IMPORTED_PROVIDERS", "").split(",")
+        if item.strip()
+    ]
+    provider_names = {
+        str(provider.get("slug", "")).casefold(): str(provider.get("name") or provider.get("slug", ""))
+        for provider in providers
+    }
+    imported_names = [
+        provider_names.get(slug.casefold(), slug)
+        for slug in imported_slugs
+    ]
+    imported_line = (
+        f"✅ Импортировано: {len(imported_names)} free-провайдеров"
+        + (f" ({', '.join(imported_names[:5])}{'…' if len(imported_names) > 5 else ''})" if imported_names else "")
+        if "FREE_LLM_KEYS_JSON" in secret_names and imported_names
+        else "⚠️ Free LLM: ключи не импортированы"
+    )
     return (
         "<b>Состояние оркестратора</b>\n\n"
         f"<b>Аудит:</b> {html.escape(audit['name'])} / <code>{html.escape(audit['model'])}</code>\n"
@@ -502,6 +526,7 @@ def status_text() -> str:
         f"<b>README в Gemini/LLM:</b> {'включён' if readme else 'выключен'}\n"
         f"<b>Исключения:</b> <code>{html.escape(ignored or '—')}</code>\n"
         f"<b>Источники:</b> {html.escape(ORG_NAME)} + {html.escape(PERSONAL_OWNER)}; только публичные непустые репозитории.\n\n"
+        f"{html.escape(imported_line)}\n"
         f"Каталог AIMonster: {len(providers)} совместимых провайдеров / {model_count} chat-моделей."
     )
 
@@ -692,10 +717,93 @@ async def run_audit_callback(callback: CallbackQuery) -> None:
         await callback.answer("Аудит отправлен в GitHub Actions")
         if callback.message:
             await callback.message.answer(
-                "⏳ Запущен аудит организации. Карточки появятся здесь по мере проверки репозиториев."
+                "⏳ Запущен аудит организации. Один итоговый отчёт появится после проверки репозиториев."
             )
     except Exception as exc:  # noqa: BLE001
         await callback.answer(f"Не удалось запустить: {type(exc).__name__}", show_alert=True)
+
+
+@dp.callback_query(F.data == "keys:import")
+async def import_aimonster_provider_keys(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    if not isinstance(callback.message, Message) or callback.message.chat.type != ChatType.PRIVATE:
+        await callback.answer("Импорт доступен только в личном чате с ботом", show_alert=True)
+        return
+    await callback.answer("Читаю локальный конфиг AI Monster…")
+    try:
+        result = load_aimonster_keys()
+        keys = result.get("keys") or {}
+        if not keys:
+            skipped = result.get("skipped") or {}
+            details = ", ".join(f"{name}: {count}" for name, count in skipped.items() if count)
+            await callback.message.answer(
+                "Не найдено подходящих ключей для импорта. Проверь, что AI Monster установлен "
+                "на этом компьютере, провайдеры включены и у них есть API-ключи."
+                + (f"\nПропуски: {html.escape(details)}" if details else ""),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        secret_value = json.dumps(keys, ensure_ascii=False, separators=(",", ":"))
+        set_secret("FREE_LLM_KEYS_JSON", secret_value)
+        metadata_warning = ""
+        try:
+            set_variable("FREE_LLM_IMPORTED_PROVIDERS", ",".join(keys))
+        except requests.RequestException:
+            metadata_warning = "\n⚠️ Ключи сохранены, но не удалось обновить список в статусе."
+        names = result.get("provider_names") or {}
+        provider_list = "\n".join(
+            f"• {html.escape(str(names.get(slug) or slug))}"
+            for slug in keys
+        )
+        skipped = result.get("skipped") or {}
+        skipped_total = sum(int(value) for value in skipped.values())
+        await callback.message.answer(
+            f"✅ Импортировано провайдеров: <b>{len(keys)}</b>\n"
+            f"{provider_list}\n\n"
+            "Ключи расшифрованы локально и сохранены в GitHub Actions Secret "
+            "<code>FREE_LLM_KEYS_JSON</code>. В Telegram значения ключей не отправлялись."
+            + (f"\nПропущено записей конфигурации: {skipped_total}." if skipped_total else "")
+            + metadata_warning
+            + "\n\nGemini остаётся первым; остальные провайдеры используются как резервные "
+            "при квотных, сетевых и API-ошибках.",
+            parse_mode=ParseMode.HTML,
+        )
+    except FileNotFoundError as exc:
+        await callback.message.answer(
+            f"Локальный конфиг AI Monster не найден: <code>{html.escape(str(exc))}</code>\n"
+            "Запусти AI Monster на этом компьютере или укажи FREE_LLM_HOME в локальном .env.",
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as exc:  # noqa: BLE001 - never include imported key values in diagnostics
+        await callback.message.answer(
+            f"Импорт не выполнен: <code>{type(exc).__name__}</code>. "
+            "Проверь конфиг AI Monster, master.key и права GH_PAT на Secrets/Variables.",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@dp.callback_query(F.data == "keys:clear")
+async def clear_aimonster_provider_keys(callback: CallbackQuery) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    try:
+        delete_secret("FREE_LLM_KEYS_JSON")
+        try:
+            set_variable("FREE_LLM_IMPORTED_PROVIDERS", "")
+        except requests.RequestException:
+            pass
+        await callback.answer("Импорт удалён")
+        if callback.message:
+            await callback.message.answer(
+                "🧹 Импортированные Free LLM ключи удалены из GitHub Actions Secrets. "
+                "Основной ключ Gemini не затронут."
+            )
+    except Exception as exc:  # noqa: BLE001
+        await callback.answer(f"Не удалось удалить импорт: {type(exc).__name__}", show_alert=True)
 
 
 @dp.callback_query(F.data.startswith("providers:"))

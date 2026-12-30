@@ -4,7 +4,7 @@ import unittest
 
 import requests
 
-from scripts.provider_retry import ModelRoutingError, post_with_model_fallback, post_with_retries
+from scripts.provider_retry import ModelRoutingError, post_with_model_fallback, post_with_provider_fallback, post_with_retries
 
 
 class FakeResponse:
@@ -229,6 +229,113 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(model, "primary")
         self.assertEqual(calls, ["primary"])
+
+    def test_provider_router_skips_invalid_key_and_uses_next_vendor(self) -> None:
+        providers_seen: list[str] = []
+
+        def request_fn(url, *, json, headers, **_kwargs):
+            providers_seen.append(url)
+            if "bad-provider.invalid" in url:
+                response = FakeResponse(401)
+                response.payload = {"error": {"message": "Invalid API key"}}
+                return response
+            return FakeResponse(200)
+
+        unavailable: set[str] = set()
+        response, provider, model = post_with_provider_fallback(
+            [
+                {
+                    "slug": "bad-provider",
+                    "base_url": "https://bad-provider.invalid/v1",
+                    "api_key": "bad-key",
+                    "model_ids": ["bad-model"],
+                },
+                {
+                    "slug": "good-provider",
+                    "base_url": "https://good-provider.invalid/v1",
+                    "api_key": "good-key",
+                    "model_ids": ["good-model"],
+                },
+            ],
+            json_body={"messages": []},
+            unavailable_models=unavailable,
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(provider, "good-provider")
+        self.assertEqual(model, "good-model")
+        self.assertEqual(len(providers_seen), 2)
+        self.assertIn("bad-provider::bad-model", unavailable)
+
+    def test_provider_router_circuit_breaks_all_models_on_project_billing_block(self) -> None:
+        unavailable: set[str] = set()
+        calls: list[str] = []
+        blocked = FakeResponse(429)
+        blocked.payload = {"error": {"message": "Project spend cap exceeded"}}
+
+        def request_fn(url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return blocked if "blocked.invalid" in url else FakeResponse(200)
+
+        response, provider, model = post_with_provider_fallback(
+            [
+                {
+                    "slug": "blocked",
+                    "base_url": "https://blocked.invalid/v1",
+                    "api_key": "blocked-key",
+                    "model_ids": ["model-a", "model-b"],
+                },
+                {
+                    "slug": "backup",
+                    "base_url": "https://backup.invalid/v1",
+                    "api_key": "backup-key",
+                    "model_ids": ["backup-model"],
+                },
+            ],
+            json_body={"messages": []},
+            unavailable_models=unavailable,
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(provider, "backup")
+        self.assertEqual(model, "backup-model")
+        self.assertEqual(unavailable, {"blocked::model-a", "blocked::model-b"})
+        self.assertEqual(calls, ["model-a", "backup-model"])
+
+    def test_provider_router_moves_to_next_vendor_after_rate_limit(self) -> None:
+        calls: list[str] = []
+
+        def request_fn(url, **_kwargs):
+            calls.append(url)
+            return FakeResponse(429) if "limited.invalid" in url else FakeResponse(200)
+
+        response, provider, _model = post_with_provider_fallback(
+            [
+                {
+                    "slug": "limited",
+                    "base_url": "https://limited.invalid/v1",
+                    "api_key": "limited-key",
+                    "model_ids": ["limited-model"],
+                },
+                {
+                    "slug": "available",
+                    "base_url": "https://available.invalid/v1",
+                    "api_key": "available-key",
+                    "model_ids": ["available-model"],
+                },
+            ],
+            json_body={"messages": []},
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(provider, "available")
+        self.assertEqual(calls, [
+            "https://limited.invalid/v1/chat/completions",
+            "https://available.invalid/v1/chat/completions",
+        ])
 
     def test_retry_budget_is_bounded(self) -> None:
         attempts = 0
