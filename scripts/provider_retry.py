@@ -212,13 +212,16 @@ def post_with_model_fallback(
             if status not in {429, 500, 502, 503, 504}:
                 raise
             reason = f"HTTP {status}: {detail}"
-            if status == 429:
-                exhausted.add(model_id)
+            # Once bounded retries are exhausted, do not hit the same failing model
+            # again for every repository in this audit run (429 or persistent 5xx).
+            exhausted.add(model_id)
             failures.append(f"{model_id} ({reason})")
             if on_retry:
                 on_retry(f"{model_id} exhausted; moving to next model ({reason})")
             previous_model = model_id
         except RuntimeError as exc:
+            # Network failures are also circuit-broken for the remainder of this run.
+            exhausted.add(model_id)
             reason = str(exc)
             failures.append(f"{model_id} ({reason})")
             if on_retry:
