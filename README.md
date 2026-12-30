@@ -141,3 +141,13 @@ The scheduled audit runs daily at 06:00 UTC. It can be enabled/disabled from Tel
 - The coding agent receives the full target repository after explicit approval. Treat its PR as untrusted until reviewed and tested.
 - The workflow uses HTTPS provider endpoints only, validates provider/model IDs against the pinned provider catalog, verifies targets against the matching organization/personal token, rejects private/fork/archived/empty repositories, and never merges a PR.
 - Never put a secret in a Telegram prompt, issue, commit, or PR description.
+
+
+
+### Import keys from a local AI Monster / Free LLM router
+
+Use **Import AI Monster / Free LLM** in the Telegram bot. The bot reads the local config.json and master.key from FREE_LLM_HOME, ~/.aimonster, or the legacy ~/.free-llm, and decrypts the router's AES-256-GCM enc:v1 key values locally.
+
+Only enabled providers marked truly_free or rate_limited_free and supported by the pinned remote HTTPS/OpenAI-compatible catalog are imported. One key per provider is used; keys are not rotated within the same provider to bypass quotas. Provider-domain pins are checked against the trusted catalog.
+
+The bot sends no key values to Telegram or to repository_dispatch. It encrypts the imported map with GitHub's Actions public key and stores it in the FREE_LLM_KEYS_JSON Actions Secret. GitHub Actions receives that secret during an audit and routes Gemini first, then the imported free providers on quota, network, or provider errors. Re-import refreshes the secret; **Clear import** removes only FREE_LLM_KEYS_JSON.
