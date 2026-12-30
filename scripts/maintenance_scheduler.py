@@ -134,6 +134,17 @@ def main() -> None:
             continue
         if state.get(repository) == slot:
             continue
+        if repository not in state and config.get("enabled_at"):
+            try:
+                enabled_at = datetime.fromisoformat(str(config["enabled_at"]))
+                due_at = datetime.fromisoformat(slot)
+                if due_at <= enabled_at.astimezone(due_at.tzinfo):
+                    print(f"Skipping {repository}: the latest slot predates maintenance activation.")
+                    state[repository] = slot
+                    set_var("MAINTENANCE_STATE", json.dumps(state, ensure_ascii=False))
+                    continue
+            except (TypeError, ValueError):
+                print("Ignoring an invalid enabled_at value in MAINTENANCE_CONFIG.", file=sys.stderr)
         token = token_for(repository)
         if not token:
             print(f"Skipping {repository}: missing owner token.", file=sys.stderr)
