@@ -130,7 +130,8 @@ def main() -> None:
     response.raise_for_status()
     pull = response.json()
     actual_branch = str((pull.get("head") or {}).get("ref", ""))
-    actual_repo = str((pull.get("head") or {}).get("repo", {}).get("full_name", ""))
+    head_repo = (pull.get("head") or {}).get("repo") or {}
+    actual_repo = str(head_repo.get("full_name", ""))
     if (
         pull.get("state") != "open"
         or pull.get("merged") is True
