@@ -229,10 +229,13 @@ def process(action: str, payload: dict[str, Any]) -> None:
         raise ValueError("Сгенерированный промпт получился слишком коротким или длинным.")
     save_draft(draft_id, {"kind": "prompt", "repo": repository, "prompt": generated,
                           "user_id": user_id, "chat_id": chat_id})
+    display_prompt = generated
+    while len(html.escape(display_prompt)) > 3000:
+        display_prompt = display_prompt[:-100]
     send_telegram(
         chat_id,
         f"✨ <b>Промпт для {html.escape(repository)}</b>\n\n"
-        f"<pre>{html.escape(generated[:3100])}</pre>\n\n"
+        f"<pre>{html.escape(display_prompt)}</pre>\n\n"
         "Проверь текст: отправить как есть, подправить или стереть.",
         [[{"text": "✅ Отправить без изменений", "callback_data": f"mpt:use:{draft_id}"},
           {"text": "✏️ Подправить", "callback_data": f"mpt:edit:{draft_id}"},
