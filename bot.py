@@ -19,7 +19,8 @@ from aiogram.enums import ChatType, ParseMode
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+
 from dotenv import load_dotenv
 from nacl.encoding import Base64Encoder
 from nacl.public import PublicKey, SealedBox
@@ -39,6 +40,8 @@ from scripts.audit_report import (
     report_page_items,
 )
 from scripts.aimonster_keys import load_aimonster_keys
+from scripts.telegram_security import is_authorized_private_update
+from scripts.voice_transcription import MAX_VOICE_SECONDS, transcribe_voice_bytes
 
 load_dotenv()
 
@@ -87,8 +90,21 @@ class MaintenanceState(StatesGroup):
     waiting_followup_prompt = State()
 
 
+class RepositoryTaskState(StatesGroup):
+    waiting_prompt = State()
+    reviewing_prompt = State()
+
+
 def allowed(user_id: int | None) -> bool:
     return user_id is not None and user_id in ALLOWED_USER_IDS
+
+
+@dp.update.outer_middleware()
+async def telegram_allowlist_gate(handler, update: Update, data: dict[str, Any]):
+    """Reject every non-owner update before it reaches any bot handler or FSM."""
+    if not is_authorized_private_update(update, ALLOWED_USER_IDS):
+        return None
+    return await handler(update, data)
 
 
 def gh_request(method: str, path: str, *, json_body: dict[str, Any] | None = None) -> requests.Response:
@@ -368,6 +384,7 @@ def role_secret(role: str) -> str:
 
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎙 Новая задача (текст / голос)", callback_data="task:start")],
         [InlineKeyboardButton(text="▶️ Запустить аудит сейчас", callback_data="audit:run")],
         [
             InlineKeyboardButton(text="🧰 Автообслуживание", callback_data="maintenance:setup"),
@@ -623,6 +640,164 @@ def fetch_org_repositories() -> list[dict[str, Any]]:
     return sorted(
         unique.values(),
         key=lambda repo: str(repo.get("full_name", "")).casefold(),
+    )
+
+
+def task_repo_keyboard(repositories: list[str], page: int) -> InlineKeyboardMarkup:
+    page_size = 8
+    start = max(0, page) * page_size
+    rows: list[list[InlineKeyboardButton]] = []
+    for index, repository in enumerate(repositories[start:start + page_size], start=start):
+        rows.append([InlineKeyboardButton(
+            text=f"📦 {repository}"[:60],
+            callback_data=f"taskrepo:{index}",
+        )])
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(
+            text="⬅️", callback_data=f"taskrepos:{page - 1}"
+        ))
+    if start + page_size < len(repositories):
+        navigation.append(InlineKeyboardButton(
+            text="➡️", callback_data=f"taskrepos:{page + 1}"
+        ))
+    if navigation:
+        rows.append(navigation)
+    rows.append([InlineKeyboardButton(text="↩️ Меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def task_prompt_review_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🚀 Запустить", callback_data="taskprompt:run"),
+        InlineKeyboardButton(text="✏️ Изменить", callback_data="taskprompt:edit"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data="taskprompt:cancel"),
+    ]])
+
+
+async def _task_show_repo_picker(message: Message, state: FSMContext) -> None:
+    try:
+        ignored = {
+            item.strip().casefold()
+            for item in get_variable("IGNORED_REPOS", "ai-orchestrator,.github").split(",")
+            if item.strip()
+        }
+        repositories = [
+            str(item.get("full_name", "")).strip()
+            for item in fetch_org_repositories()
+            if item.get("full_name")
+            and str(item.get("full_name", "")).casefold() != ORCHESTRATOR_REPO.casefold()
+            and str(item.get("name", "")).casefold() not in ignored
+            and str(item.get("full_name", "")).casefold() not in ignored
+        ]
+        repositories = sorted(set(repositories), key=str.casefold)
+    except requests.RequestException as exc:
+        await message.answer(
+            f"Не удалось получить список репозиториев: <code>{html.escape(type(exc).__name__)}</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    if not repositories:
+        await message.answer("Не нашёл публичных непустых репозиториев для запуска задачи.")
+        return
+    await state.clear()
+    await state.update_data(task_repositories=repositories, task_page=0)
+    await message.answer(
+        "🎯 <b>Новая задача</b>\n\n"
+        "Выбери репозиторий. Следующим сообщением можно написать задачу или отправить голосовую заметку. "
+        "Перед запуском я покажу распознанный текст и попрошу подтверждение.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=task_repo_keyboard(repositories, 0),
+    )
+
+
+async def _task_preview_prompt(
+    message: Message,
+    state: FSMContext,
+    prompt: str,
+    *,
+    source: str = "text",
+) -> None:
+    prompt = prompt.strip()
+    if not 4 <= len(prompt) <= 9000:
+        await message.answer("Задача должна содержать от 4 до 9 000 символов.")
+        return
+    data = await state.get_data()
+    repository = str(data.get("task_repo", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        await state.clear()
+        await message.answer("Сеанс выбора репозитория истёк. Запусти /task заново.")
+        return
+    await state.update_data(task_prompt=prompt, task_source=source)
+    await state.set_state(RepositoryTaskState.reviewing_prompt)
+    preview = prompt[:2600]
+    suffix = "\n\n… (предпросмотр сокращён; целиком текст останется в черновике)" if len(prompt) > len(preview) else ""
+    caption = "🎙 <b>Распознанный текст</b>" if source == "voice" else "📝 <b>Черновик задачи</b>"
+    await message.answer(
+        f"{caption} для <code>{html.escape(repository)}</code>:\n\n"
+        f"<pre>{html.escape(preview)}{html.escape(suffix)}</pre>\n\n"
+        "Проверь формулировку. До нажатия «Запустить» ничего в репозитории не изменяется.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=task_prompt_review_keyboard(),
+    )
+
+
+async def _task_submit_prompt(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    repository = str(data.get("task_repo", "")).strip()
+    prompt = str(data.get("task_prompt", "")).strip()
+    source = str(data.get("task_source", "text"))
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("Репозиторий в черновике невалиден.")
+    if not 4 <= len(prompt) <= 9000:
+        raise ValueError("Черновик задачи пустой или слишком длинный.")
+    config = provider_config("c")
+    provider = get_provider(config["slug"])
+    if not provider or not any(model.get("id") == config["model"] for model in chat_models(provider)):
+        raise ValueError("Провайдер или модель кодера не настроены.")
+    dispatch_event("maintenance_task", {
+        "repo": repository,
+        "prompt": prompt,
+        "provider_slug": config["slug"],
+        "model_id": config["model"],
+        "task_source": "telegram-voice" if source == "voice" else "telegram-manual",
+    })
+    await state.clear()
+    await message.answer(
+        f"🚀 Задача для <code>{html.escape(repository)}</code> передана в GitHub Actions.\n"
+        f"Провайдер: {html.escape(config['name'])} / <code>{html.escape(config['model'])}</code>.\n"
+        "После выполнения бот пришлёт отчёт и ссылку на PR. Автоматического слияния нет.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def _maintenance_preview_prompt(
+    message: Message,
+    state: FSMContext,
+    prompt: str,
+    *,
+    edited: bool = False,
+) -> None:
+    prompt = prompt.strip()
+    if not 4 <= len(prompt) <= 3000:
+        await message.answer("Промпт должен содержать от 4 до 3 000 символов.")
+        return
+    data = await state.get_data()
+    repositories = data.get("maintenance_selected", [])
+    index = int(data.get("maintenance_index", 0))
+    if not isinstance(repositories, list) or not 0 <= index < len(repositories):
+        await state.clear()
+        await message.answer("Сеанс настройки истёк.")
+        return
+    repository = str(repositories[index])
+    await state.set_state(MaintenanceState.waiting_repo_prompt)
+    await state.update_data(draft_prompt=prompt)
+    title = "Исправленный промпт" if edited else "Промпт"
+    await message.answer(
+        f"📝 <b>{title} для {html.escape(repository)}</b>\n\n"
+        f"<pre>{html.escape(prompt)}</pre>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=maintenance_prompt_review_keyboard(),
     )
 
 
@@ -1126,28 +1301,11 @@ async def maintenance_cancel(callback: CallbackQuery, state: FSMContext) -> None
         await callback.message.edit_text("❌ Настройка автообслуживания отменена.", reply_markup=main_keyboard())
 
 
-@dp.message(MaintenanceState.waiting_repo_prompt)
+@dp.message(MaintenanceState.waiting_repo_prompt, F.text)
 async def maintenance_receive_repo_prompt(message: Message, state: FSMContext) -> None:
     if not allowed(message.from_user.id if message.from_user else None):
         return
-    prompt = (message.text or "").strip()
-    if not 4 <= len(prompt) <= 3000:
-        await message.answer("Напиши промпт длиной от 4 до 3 000 символов или воспользуйся кнопками.")
-        return
-    data = await state.get_data()
-    repositories = data.get("maintenance_selected", [])
-    index = int(data.get("maintenance_index", 0))
-    if not isinstance(repositories, list) or not 0 <= index < len(repositories):
-        await state.clear()
-        await message.answer("Сеанс настройки истёк.")
-        return
-    repository = str(repositories[index])
-    await state.update_data(draft_prompt=prompt)
-    await message.answer(
-        f"📝 <b>Промпт для {html.escape(repository)}</b>\n\n<pre>{html.escape(prompt)}</pre>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=maintenance_prompt_review_keyboard(),
-    )
+    await _maintenance_preview_prompt(message, state, (message.text or "").strip())
 
 
 @dp.callback_query(F.data.startswith("maprompt:"))
@@ -1213,28 +1371,12 @@ async def maintenance_prompt_action(callback: CallbackQuery, state: FSMContext) 
     await callback.answer("Неизвестное действие", show_alert=True)
 
 
-@dp.message(MaintenanceState.waiting_prompt_edit)
+@dp.message(MaintenanceState.waiting_prompt_edit, F.text)
 async def maintenance_receive_prompt_edit(message: Message, state: FSMContext) -> None:
     if not allowed(message.from_user.id if message.from_user else None):
         return
-    prompt = (message.text or "").strip()
-    if not 4 <= len(prompt) <= 3000:
-        await message.answer("Исправленный промпт должен содержать от 4 до 3 000 символов.")
-        return
-    data = await state.get_data()
-    repositories = data.get("maintenance_selected", [])
-    index = int(data.get("maintenance_index", 0))
-    if not isinstance(repositories, list) or not 0 <= index < len(repositories):
-        await state.clear()
-        await message.answer("Сеанс настройки истёк.")
-        return
-    repository = str(repositories[index])
-    await state.set_state(MaintenanceState.waiting_repo_prompt)
-    await state.update_data(draft_prompt=prompt)
-    await message.answer(
-        f"📝 <b>Исправленный промпт для {html.escape(repository)}</b>\n\n<pre>{html.escape(prompt)}</pre>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=maintenance_prompt_review_keyboard(),
+    await _maintenance_preview_prompt(
+        message, state, (message.text or "").strip(), edited=True
     )
 
 
@@ -1348,11 +1490,12 @@ async def maintenance_report_action(callback: CallbackQuery, state: FSMContext) 
         await callback.answer(f"Не удалось обработать PR: {type(exc).__name__}", show_alert=True)
 
 
-@dp.message(MaintenanceState.waiting_followup_prompt)
-async def maintenance_followup_prompt(message: Message, state: FSMContext) -> None:
-    if not allowed(message.from_user.id if message.from_user else None):
-        return
-    prompt = (message.text or "").strip()
+async def _submit_maintenance_followup_prompt(
+    message: Message,
+    state: FSMContext,
+    prompt: str,
+) -> None:
+    prompt = prompt.strip()
     if not 4 <= len(prompt) <= 9000:
         await message.answer("Новая задача должна содержать от 4 до 9 000 символов.")
         return
@@ -1384,14 +1527,129 @@ async def maintenance_followup_prompt(message: Message, state: FSMContext) -> No
         await message.answer(f"Не удалось отправить новую задачу: {type(exc).__name__}.")
 
 
+@dp.message(MaintenanceState.waiting_followup_prompt, F.text)
+async def maintenance_followup_prompt(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    await _submit_maintenance_followup_prompt(message, state, message.text or "")
+
+
+@dp.message(F.text == "/task")
+async def start_repository_task(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    await _task_show_repo_picker(message, state)
+
+
+@dp.callback_query(F.data == "task:start")
+async def start_repository_task_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    await state.clear()
+    if isinstance(callback.message, Message):
+        await _task_show_repo_picker(callback.message, state)
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("taskrepos:"))
+async def task_repository_page(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    data = await state.get_data()
+    repositories = data.get("task_repositories", [])
+    if not isinstance(repositories, list) or not repositories:
+        await callback.answer("Список репозиториев истёк. Запусти /task заново.", show_alert=True)
+        return
+    try:
+        page = max(0, int(callback.data.split(":", 1)[1]))
+    except (ValueError, IndexError):
+        await callback.answer("Некорректная страница", show_alert=True)
+        return
+    page = min(page, (len(repositories) - 1) // 8)
+    await state.update_data(task_page=page)
+    if isinstance(callback.message, Message):
+        await callback.message.edit_reply_markup(
+            reply_markup=task_repo_keyboard(repositories, page)
+        )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("taskrepo:"))
+async def select_task_repository(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    data = await state.get_data()
+    repositories = data.get("task_repositories", [])
+    try:
+        index = int(callback.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        index = -1
+    if not isinstance(repositories, list) or not 0 <= index < len(repositories):
+        await callback.answer("Репозиторий не найден. Запусти /task заново.", show_alert=True)
+        return
+    repository = str(repositories[index])
+    await state.update_data(task_repo=repository, task_prompt="", task_source="text")
+    await state.set_state(RepositoryTaskState.waiting_prompt)
+    if isinstance(callback.message, Message):
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.answer(
+            f"🎯 Задача для <code>{html.escape(repository)}</code>\n\n"
+            "Напиши, что нужно сделать, или отправь голосовую заметку. "
+            "Голос будет распознан локально на твоём ПК — без отдельного API-ключа.",
+            parse_mode=ParseMode.HTML,
+        )
+    await callback.answer("Репозиторий выбран")
+
+
+@dp.message(RepositoryTaskState.waiting_prompt, F.text)
+async def receive_repository_task_prompt(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    await _task_preview_prompt(message, state, (message.text or "").strip())
+
+
+@dp.callback_query(F.data.startswith("taskprompt:"))
+async def task_prompt_action(callback: CallbackQuery, state: FSMContext) -> None:
+    if not allowed(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    action = callback.data.split(":", 1)[1]
+    if action == "cancel":
+        await state.clear()
+        if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer("❌ Запуск задачи отменён.", reply_markup=main_keyboard())
+        await callback.answer("Отменено")
+        return
+    if action == "edit":
+        await state.set_state(RepositoryTaskState.waiting_prompt)
+        await state.update_data(task_prompt="")
+        if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer("✏️ Отправь исправленный текст или новую голосовую заметку.")
+        await callback.answer()
+        return
+    if action != "run" or not isinstance(callback.message, Message):
+        await callback.answer("Неизвестное действие", show_alert=True)
+        return
+    try:
+        await _task_submit_prompt(callback.message, state)
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.answer("Задача отправлена")
+    except Exception as exc:
+        await callback.answer(f"Не удалось запустить: {type(exc).__name__}", show_alert=True)
+
+
 @dp.message(F.text == "/start")
 async def start(message: Message) -> None:
     user_id = message.from_user.id if message.from_user else None
     if not allowed(user_id):
         await message.answer(
-            "Бот запущен, но управление закрыто allowlist-ом. Напишите /id и добавьте "
-            "свой Telegram user ID в TELEGRAM_ALLOWED_USER_IDS в локальном .env, затем перезапустите бота.\n"
-            "Команда /id доступна без авторизации."
+            "Доступ закрыт. Добавь свой Telegram user ID в TELEGRAM_ALLOWED_USER_IDS "
+            "локального .env и перезапусти бота. Узнать ID можно через @userinfobot."
         )
         return
     await message.answer(
@@ -1741,7 +1999,7 @@ async def force_ask_for_api_key(callback: CallbackQuery, state: FSMContext) -> N
     await begin_api_key_input(callback, state, role, force=True)
 
 
-@dp.message(SetKeyState.waiting_for_key)
+@dp.message(SetKeyState.waiting_for_key, F.text)
 async def receive_api_key(message: Message, state: FSMContext) -> None:
     if not allowed(message.from_user.id if message.from_user else None):
         return
@@ -2161,7 +2419,7 @@ async def submit_fix(
         return False
 
 
-@dp.message(EditPromptState.waiting_for_instruction)
+@dp.message(EditPromptState.waiting_for_instruction, F.text)
 async def handle_custom_instruction(message: Message, state: FSMContext) -> None:
     if not allowed(message.from_user.id if message.from_user else None):
         return
@@ -2232,19 +2490,87 @@ async def handle_custom_instruction(message: Message, state: FSMContext) -> None
         await message.answer(f"Не удалось отправить задачу: {type(exc).__name__}.")
 
 
+@dp.message(F.voice)
+async def receive_voice_task(message: Message, state: FSMContext) -> None:
+    if not allowed(message.from_user.id if message.from_user else None):
+        return
+    voice = message.voice
+    if voice is None:
+        return
+    if voice.duration > MAX_VOICE_SECONDS:
+        await message.answer("Голосовая заметка длиннее 5 минут. Отправь более короткую.")
+        return
+    if voice.file_size and voice.file_size > 19 * 1024 * 1024:
+        await message.answer("Голосовой файл слишком большой. Ограничение — 19 МБ.")
+        return
+
+    status_message = await message.answer("🎙 Получил голосовую заметку. Распознаю локально…")
+    try:
+        telegram_file = await bot.get_file(voice.file_id)
+        if not telegram_file.file_path:
+            raise RuntimeError("Telegram не вернул путь к голосовому файлу.")
+        audio = io.BytesIO()
+        await bot.download_file(telegram_file.file_path, destination=audio)
+        transcript = await asyncio.to_thread(transcribe_voice_bytes, audio.getvalue())
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+        await status_message.edit_text(
+            f"⚠️ Не удалось распознать голос: <code>{html.escape(detail[:500])}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    try:
+        await status_message.delete()
+    except Exception:
+        pass
+
+    current_state = await state.get_state()
+    if current_state == RepositoryTaskState.waiting_prompt.state:
+        await _task_preview_prompt(message, state, transcript, source="voice")
+        return
+    if current_state == MaintenanceState.waiting_repo_prompt.state:
+        await _maintenance_preview_prompt(message, state, transcript)
+        return
+    if current_state == MaintenanceState.waiting_prompt_edit.state:
+        await _maintenance_preview_prompt(message, state, transcript, edited=True)
+        return
+    if current_state == MaintenanceState.waiting_followup_prompt.state:
+        await _submit_maintenance_followup_prompt(message, state, transcript)
+        return
+
+    await message.answer(
+        "🎙 <b>Распознано:</b>\n\n"
+        f"<pre>{html.escape(transcript[:3000])}</pre>\n\n"
+        "Чтобы отправить это кодовому агенту, открой /task и выбери репозиторий. "
+        "Для настройки автообслуживания отправь голос после выбора проекта.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 @dp.message(F.text == "/help")
 async def help_message(message: Message) -> None:
     await message.answer(
         "/start или /menu — панель управления\n"
         "/status — текущие провайдеры и настройки\n"
-        "/id — Telegram user ID и chat ID\n\n"
+        "/id — твой Telegram user ID и chat ID (только для владельца)\n"
+        "/task — новая задача для репозитория, текстом или голосовой заметкой\n\n"
+        "Голос распознаётся локальным Whisper на этом ПК после установки requirements-voice.txt; отдельный API-ключ не нужен.\n"
         "Кнопки в карточках аудита запускают PR, отклоняют рекомендацию или позволяют добавить свои указания.\n"
         "Автообслуживание: выбери расписание и репозитории; бот создаст отдельные PR с отчётами и ручным управлением слиянием."
     )
 
 
 async def main() -> None:
-    print("AI Org Orchestrator Telegram bot is polling.", flush=True)
+    if not ALLOWED_USER_IDS:
+        raise RuntimeError(
+            "TELEGRAM_ALLOWED_USER_IDS is empty. Get your Telegram ID via @userinfobot, "
+            "set it in .env, and restart. The bot fails closed without an owner allowlist."
+        )
+    print(
+        f"AI Org Orchestrator Telegram bot is polling (allowlisted users: {len(ALLOWED_USER_IDS)}).",
+        flush=True,
+    )
     await dp.start_polling(bot)
 
 
