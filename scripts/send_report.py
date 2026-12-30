@@ -23,7 +23,7 @@ def _keyboard(report: dict[str, Any], run_id: str, page: int) -> dict[str, Any]:
             rows.append([
                 {"text": "🔍", "callback_data": f"detail:{run_id}:{index}"},
                 {"text": "✅", "callback_data": f"apply:{run_id}:{index}:{page}"},
-                {"text": "🚫", "callback_data": f"reject:{run_id}:{index}:{page}"},
+                {"text": "❌", "callback_data": f"reject:{run_id}:{index}:{page}"},
                 {"text": "✏️", "callback_data": f"custom:{run_id}:{index}:{page}"},
             ])
         else:
