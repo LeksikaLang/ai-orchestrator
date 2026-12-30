@@ -53,5 +53,31 @@ class MaintenanceScheduleTests(unittest.TestCase):
             repository_parts("https://github.com/zmlsaggg/AIMonster")
 
 
+class MaintenanceModelRetryTests(unittest.TestCase):
+    def test_ask_model_uses_bounded_provider_retries(self) -> None:
+        class Response:
+            def json(self):
+                return {"choices": [{"message": {"content": "Готовый промпт"}}]}
+
+        with (
+            patch.object(maintenance_ai, "API_KEY", "test-key"),
+            patch.object(maintenance_ai, "BASE_URL", "https://provider.invalid/v1"),
+            patch.object(maintenance_ai, "MODEL", "test-model"),
+            patch.object(maintenance_ai, "post_with_retries", return_value=Response()) as retry,
+        ):
+            result = maintenance_ai.ask_model("system", "request")
+
+        self.assertEqual(result, "Готовый промпт")
+        retry.assert_called_once()
+        args, kwargs = retry.call_args
+        self.assertEqual(args, ("https://provider.invalid/v1/chat/completions",))
+        self.assertEqual(kwargs["timeout"], (15, 60))
+        self.assertEqual(kwargs["max_retries"], 2)
+        self.assertEqual(kwargs["base_delay_seconds"], 3.0)
+        self.assertEqual(kwargs["max_delay_seconds"], 15.0)
+        self.assertEqual(kwargs["json_body"]["model"], "test-model")
+        self.assertEqual(kwargs["json_body"]["messages"][1]["content"], "request")
+
+
 if __name__ == "__main__":
     unittest.main()
