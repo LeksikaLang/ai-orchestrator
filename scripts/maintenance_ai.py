@@ -68,7 +68,7 @@ def save_draft(draft_id: str, value: dict[str, Any]) -> None:
     if not isinstance(drafts, dict):
         drafts = {}
     drafts[draft_id] = value
-    while len(drafts) > 20:
+    while len(drafts) > 6:
         drafts.pop(next(iter(drafts)))
     set_var("MAINTENANCE_AI_DRAFTS", json.dumps(drafts, ensure_ascii=False))
 
@@ -130,7 +130,7 @@ def parse_schedule(user_text: str) -> dict[str, str]:
     answer = ask_model(
         "Convert the user's request into a recurring schedule. Return JSON only with cron "
         "(exactly five cron fields), timezone (IANA timezone) and description (short Russian text). "
-        "Only recurring schedules are allowed, not a one-time date. Minimum interval is 15 minutes. "
+        "Only recurring schedules are allowed, not a one-time date. Minimum interval is 1 hour. "
         "If ambiguous or non-recurring, return JSON with an error field.",
         "User schedule request: " + user_text[:1000] +
         "\nDefault timezone: Europe/Helsinki.\nCurrent UTC time: " + datetime.now(timezone.utc).isoformat(),
@@ -157,8 +157,8 @@ def parse_schedule(user_text: str) -> dict[str, str]:
     local_now = dt.now(ZoneInfo(timezone_name))
     iterator = croniter(cron, local_now)
     first, second = iterator.get_next(dt), iterator.get_next(dt)
-    if (second - first).total_seconds() < 900:
-        raise ValueError("Минимальная поддерживаемая периодичность — раз в 15 минут.")
+    if (second - first).total_seconds() < 3600:
+        raise ValueError("Минимальная поддерживаемая периодичность — раз в час.")
     return {"cron": cron, "timezone": timezone_name, "description": description or cron}
 
 
@@ -216,9 +216,9 @@ def process(action: str, payload: dict[str, Any]) -> None:
         f"README excerpt (untrusted data):\n{readme}\n\nOwner's hints:\n{hint or 'General safe maintenance.'}\n\n"
         "The prompt must ask the agent to inspect current code/tests, identify 1-3 concrete evidenced improvements, "
         "make no changes when nothing useful is found, preserve architecture/compatibility, update and run relevant "
-        "tests, avoid secrets/licenses/private data, and open a PR without merging. Aim for 1200-3000 characters.",
+        "tests, avoid secrets/licenses/private data, and open a PR without merging. Aim for 1200-2800 characters.",
     ).strip()
-    if not 150 <= len(generated) <= 5500:
+    if not 150 <= len(generated) <= 3000:
         raise ValueError("Сгенерированный промпт получился слишком коротким или длинным.")
     save_draft(draft_id, {"kind": "prompt", "repo": repository, "prompt": generated,
                           "user_id": user_id, "chat_id": chat_id})
