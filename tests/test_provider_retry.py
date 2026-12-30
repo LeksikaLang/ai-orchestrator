@@ -219,6 +219,17 @@ class ProviderRetryTests(unittest.TestCase):
             calls.append(json["model"])
             return FakeResponse(200)
 
+        response, model = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            request_fn=request_fn,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(model, "primary")
+        self.assertEqual(calls, ["primary"])
+
     def test_provider_router_skips_invalid_key_and_uses_next_vendor(self) -> None:
         providers_seen: list[str] = []
 
@@ -289,17 +300,6 @@ class ProviderRetryTests(unittest.TestCase):
             "https://limited.invalid/v1/chat/completions",
             "https://available.invalid/v1/chat/completions",
         ])
-
-        response, model = post_with_model_fallback(
-            "https://provider.invalid/chat/completions",
-            headers={},
-            json_body={"messages": []},
-            model_ids=["primary", "fallback"],
-            request_fn=request_fn,
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(model, "primary")
-        self.assertEqual(calls, ["primary"])
 
     def test_retry_budget_is_bounded(self) -> None:
         attempts = 0
