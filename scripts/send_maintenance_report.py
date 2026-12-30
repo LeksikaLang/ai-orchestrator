@@ -126,7 +126,7 @@ def summarize_changes(files: list[dict[str, Any]], pull: dict[str, Any]) -> str:
     body = str(pull.get("body") or "")
     for line in body.splitlines():
         stripped = line.strip()
-        if stripped and not stripped.startswith(("Provider:", "Model:", "Review the", "Automated proposal")):
+        if stripped and not stripped.startswith(("Provider:", "Model:", "Source:", "Schedule slot:", "Review the", "Automated proposal")):
             return stripped[:700]
     return "Изменения перечислены ниже; открой PR, чтобы посмотреть полный diff."
 
