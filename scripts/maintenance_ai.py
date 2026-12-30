@@ -15,6 +15,11 @@ from zoneinfo import ZoneInfo
 import requests
 from croniter import croniter
 
+try:
+    from scripts.provider_retry import post_with_retries
+except ModuleNotFoundError:  # Running this file directly from the scripts directory.
+    from provider_retry import post_with_retries
+
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 OWNER, NAME = os.environ.get("ORCHESTRATOR_REPO", "LeksikaLang/ai-orchestrator").split("/", 1)
 ORG = os.environ.get("ORG_NAME", "leksikalang").casefold()
@@ -79,14 +84,23 @@ def ask_model(system: str, prompt: str) -> str:
     parsed = urlparse(BASE_URL)
     if parsed.scheme != "https" or not parsed.hostname:
         raise RuntimeError("CODING_BASE_URL must use HTTPS")
-    response = requests.post(
+    response = post_with_retries(
         f"{BASE_URL}/chat/completions",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={"model": MODEL, "temperature": 0.2,
-              "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
-        timeout=90,
+        json_body={
+            "model": MODEL,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        },
+        timeout=(15, 60),
+        max_retries=2,
+        base_delay_seconds=3.0,
+        max_delay_seconds=15.0,
+        on_retry=lambda event: print(f"Maintenance AI provider retry: {event}", flush=True),
     )
-    response.raise_for_status()
     result = response.json()["choices"][0]["message"]["content"]
     if isinstance(result, list):
         result = "".join(str(part.get("text", "")) for part in result if isinstance(part, dict))
