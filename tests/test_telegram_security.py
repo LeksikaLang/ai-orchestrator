@@ -41,6 +41,14 @@ class TelegramSecurityTests(unittest.TestCase):
         self.assertTrue(is_authorized_private_update(callback_update(123), {123}))
         self.assertFalse(is_authorized_private_update(callback_update(456), {123}))
 
+    def test_enum_chat_type_value_is_supported(self) -> None:
+        enum_like = SimpleNamespace(value="private")
+        update = SimpleNamespace(message=SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            chat=SimpleNamespace(type=enum_like),
+        ))
+        self.assertTrue(is_authorized_private_update(update, {123}))
+
     def test_unknown_update_type_is_denied(self) -> None:
         self.assertFalse(is_authorized_private_update(SimpleNamespace(), {123}))
 
