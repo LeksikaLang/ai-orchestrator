@@ -18,10 +18,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ai-org-orchestrator-${{ github.event.client_payload.repo || github.ref }}
-  cancel-in-progress: false
-
 jobs:
   quality-check:
     name: Validate orchestrator and audit quality gates
@@ -46,6 +42,9 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   audit-org:
+    concurrency:
+      group: ai-org-audit
+      queue: max
     name: Audit repositories
     needs: quality-check
     if: (github.event_name == 'schedule' && vars.AUDIT_ENABLED != 'false') || github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'audit_org')
@@ -94,6 +93,9 @@ jobs:
         run: python scripts/audit_org.py
 
   apply-fix:
+    concurrency:
+      group: ai-org-apply-fix-${{ github.event.client_payload.repo || github.run_id }}
+      queue: max
     name: Apply approved fix and open PR
     needs: quality-check
     if: github.event_name == 'repository_dispatch' && github.event.action == 'apply_fix'
