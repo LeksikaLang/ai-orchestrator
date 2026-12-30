@@ -243,8 +243,7 @@ def select_files_for_audit(
     file_tree: str,
     gitdiagram_summary: str,
     gitdiagram_paths: list[str],
-    base_url: str,
-    model_route: list[str],
+    provider_routes: list[dict[str, Any]],
     unavailable_models: set[str],
 ) -> tuple[list[str], str]:
     """Ask the LLM to choose a small, relevant evidence set from the compact tree."""
@@ -282,15 +281,10 @@ def select_files_for_audit(
         "max_files": MAX_SOURCE_FILES,
     }
     try:
-        response, used_model = post_with_model_fallback(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {API_KEY}",
-                "Content-Type": "application/json",
-                "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
-            },
+        response, used_provider, used_model = post_with_provider_fallback(
+            provider_routes,
             json_body={
-                "model": model_route[0],
+                "model": "",
                 "messages": [
                     {"role": "system", "content": system},
                     {
@@ -302,14 +296,13 @@ def select_files_for_audit(
                 "max_tokens": 450,
             },
             timeout=(15, 60),
-            model_ids=model_route,
             unavailable_models=unavailable_models,
             max_retries=API_RETRIES,
             on_retry=lambda event: print(
                 f"File selector for {repo.get('full_name')}: {event}"
             ),
             on_fallback=lambda previous, current, reason: print(
-                f"File selector switched {previous} -> {current}: {reason[:250]}"
+                f"File selector switched {previous} -> {current} ({reason[:250]})"
             ),
         )
         payload = response.json()
@@ -330,7 +323,7 @@ def select_files_for_audit(
                 focus = ""
             print(
                 f"LLM selected {len(selected)} files for {repo.get('full_name')} "
-                f"using {used_model}: {', '.join(selected)}"
+                f"using {used_provider}/{used_model}: {', '.join(selected)}"
             )
             return selected, focus
         print(
@@ -349,8 +342,7 @@ def select_files_for_audit(
 
 def get_repo_context(
     repo: dict[str, Any],
-    base_url: str,
-    model_route: list[str],
+    provider_routes: list[dict[str, Any]],
     unavailable_models: set[str],
 ) -> dict[str, Any]:
     """Build a compact file index, select evidence with the LLM, then fetch only those files."""
@@ -390,8 +382,7 @@ def get_repo_context(
         file_tree,
         diagram_summary,
         diagram_paths,
-        base_url,
-        model_route,
+        provider_routes,
         unavailable_models,
     )
 
@@ -554,8 +545,7 @@ def build_audit_provider_routes(primary_provider: dict[str, Any]) -> list[dict[s
 def analyze_repository(
     repo: dict[str, Any],
     context: dict[str, Any],
-    base_url: str,
-    model_route: list[str],
+    provider_routes: list[dict[str, Any]],
     unavailable_models: set[str],
 ) -> tuple[dict[str, Any] | None, str, str | None]:
     source_files = context.get("source_files") or {}
@@ -588,15 +578,10 @@ def analyze_repository(
         "а не желание непременно выдать совет.\n\n"
         + SEMANTIC_REVIEW_RULES
     )
-    response, used_model = post_with_model_fallback(
-        f"{base_url}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
-        },
+    response, used_provider, used_model = post_with_provider_fallback(
+        provider_routes,
         json_body={
-            "model": model_route[0],
+            "model": "",
             "messages": [
                 {"role": "system", "content": system},
                 {
@@ -612,7 +597,6 @@ def analyze_repository(
             "max_tokens": 900,
         },
         timeout=(20, 120),
-        model_ids=model_route,
         unavailable_models=unavailable_models,
         max_retries=API_RETRIES,
         on_retry=lambda event: print(
@@ -623,6 +607,7 @@ def analyze_repository(
             f"{previous} -> {current} ({reason[:350]})"
         ),
     )
+    used_model = f"{used_provider}/{used_model}"
     print(f"Provider selected for {repo.get('full_name')}: {used_model}")
     payload = response.json()
     try:
@@ -692,8 +677,7 @@ def _fallback_review_summary(items: list[dict[str, Any]]) -> str:
 
 def review_recommendations(
     items: list[dict[str, Any]],
-    base_url: str,
-    model_route: list[str],
+    provider_routes: list[dict[str, Any]],
     unavailable_models: set[str],
 ) -> tuple[str, str | None]:
     """Independently challenge every recommendation and produce one final AI summary."""
@@ -706,7 +690,7 @@ def review_recommendations(
         return "Нет рекомендаций для повторной проверки.", None
 
     # Prefer a different model from the first audit model when possible.
-    reviewer_route = model_route[1:] + model_route[:1]
+    reviewer_routes = provider_routes[1:] + provider_routes[:1] if len(provider_routes) > 1 else provider_routes
     review_system = (
         "Ты — независимый второй reviewer, проверяющий рекомендации другого AI-аудитора. "
         "Твоя задача — активно искать false positives, уже существующую обработку, неверные "
@@ -750,20 +734,15 @@ def review_recommendations(
                 "original_confidence": recommendation.get("confidence", 0),
             })
         try:
-            response, used_model = post_with_model_fallback(
-                f"{base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {API_KEY}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
-                },
+            response, used_provider, used_model = post_with_provider_fallback(
+                reviewer_routes,
                 json_body={
-                    "model": reviewer_route[0],
+                    "model": "",
                     "messages": [
                         {"role": "system", "content": review_system},
                         {
                             "role": "user",
-                            "content": "Независимо перепроверь эти рекомендации по исходникам:\n"
+                            "content": "Независимо перепроверь эти рекомендации по исходникам:\\n"
                             + json.dumps(compact, ensure_ascii=False),
                         },
                     ],
@@ -771,7 +750,6 @@ def review_recommendations(
                     "max_tokens": 2400,
                 },
                 timeout=(20, 120),
-                model_ids=reviewer_route,
                 unavailable_models=unavailable_models,
                 max_retries=API_RETRIES,
                 on_retry=lambda event: print(f"Second-pass reviewer: {event}"),
@@ -779,6 +757,7 @@ def review_recommendations(
                     f"Second-pass reviewer switched {previous} -> {current}: {reason[:250]}"
                 ),
             )
+            used_model = f"{used_provider}/{used_model}"
             payload = _decode_model_json(_response_text(response))
             raw_reviews = payload.get("reviews")
             indexed = {
@@ -833,15 +812,10 @@ def review_recommendations(
         for _index, item in candidates
     ]
     try:
-        response, summary_model = post_with_model_fallback(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {API_KEY}",
-                "Content-Type": "application/json",
-                "User-Agent": "LeksikaLang-AI-Org-Orchestrator/1.0",
-            },
+        response, summary_provider, summary_model_id = post_with_provider_fallback(
+            reviewer_routes,
             json_body={
-                "model": reviewer_route[0],
+                "model": "",
                 "messages": [
                     {
                         "role": "system",
@@ -864,10 +838,10 @@ def review_recommendations(
                 "max_tokens": 1100,
             },
             timeout=(20, 120),
-            model_ids=reviewer_route,
             unavailable_models=unavailable_models,
             max_retries=API_RETRIES,
         )
+        summary_model = f"{summary_provider}/{summary_model_id}"
         summary_payload = _decode_model_json(_response_text(response))
         summary = re.sub(r"\s+", " ", str(summary_payload.get("summary", ""))).strip()
         if len(summary) < 40:
@@ -892,28 +866,24 @@ def write_audit_report(report: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    if not API_KEY:
-        raise RuntimeError(
-            "No audit provider key is configured. Add AUDIT_API_KEY in Telegram settings."
-        )
-
     provider = get_provider(PROVIDER_SLUG)
     if not provider:
         raise RuntimeError(f"Unsupported provider: {PROVIDER_SLUG}")
-    if not get_model(provider, MODEL_ID):
-        raise RuntimeError(f"Model {MODEL_ID} is not available for {PROVIDER_SLUG}")
-    base_url = provider_base_url(provider)
-    model_route = configured_audit_model_route(provider)
+    provider_routes = build_audit_provider_routes(provider)
     configured_base = os.getenv("AUDIT_BASE_URL", "").strip().rstrip("/")
-    if configured_base and configured_base != base_url:
+    primary_route = next(
+        (route for route in provider_routes if route["slug"].casefold() == PROVIDER_SLUG.casefold()),
+        None,
+    )
+    if configured_base and primary_route and configured_base != primary_route["base_url"]:
         raise RuntimeError(
             "AUDIT_BASE_URL does not match the pinned provider catalog. Re-select the provider in Telegram."
         )
 
     run_id = str(os.getenv("GITHUB_RUN_ID", "local"))
     print(
-        f"Auditing public non-empty repositories from {ORG_NAME} and {PERSONAL_OWNER} "
-        f"using {PROVIDER_SLUG}; model route={' -> '.join(model_route)}; "
+        f"Auditing public non-empty repositories from {ORG_NAME} and {PERSONAL_OWNER}; "
+        f"providers={' -> '.join(route['slug'] for route in provider_routes)}; "
         f"README inclusion={INCLUDE_README}"
     )
     repos = list_repositories()
@@ -943,13 +913,13 @@ def main() -> None:
     for repo in repos:
         full_name = repo.get("full_name", "")
         try:
-            context = get_repo_context(repo, base_url, model_route, unavailable_models)
+            context = get_repo_context(repo, provider_routes, unavailable_models)
             print(
                 f"Collected {len(context['source_files'])} source excerpts for {full_name}: "
                 f"{', '.join(context['source_files'].keys()) or 'none'}"
             )
             recommendation, reason, used_model = analyze_repository(
-                repo, context, base_url, model_route, unavailable_models
+                repo, context, provider_routes, unavailable_models
             )
             if recommendation is None:
                 skipped += 1
@@ -987,7 +957,7 @@ def main() -> None:
             print(f"Audit model routing failed for {full_name}: {message}", file=sys.stderr)
             if (
                 "Project-wide quota/billing block" in message
-                or set(model_route).issubset(unavailable_models)
+                or all(all(f"{route['slug'].casefold()}::{model}" in unavailable_models for model in route["model_ids"]) for route in provider_routes)
             ):
                 stop_reason = message
                 print(
@@ -1012,7 +982,7 @@ def main() -> None:
         item for item in report_items if item.get("status") == "recommendation"
     ]
     overall_summary, summary_model = review_recommendations(
-        report_items, base_url, model_route, unavailable_models
+        report_items, provider_routes, unavailable_models
     )
     review_counts = {"apply": 0, "verify": 0, "reject": 0}
     for item in recommendation_items:
