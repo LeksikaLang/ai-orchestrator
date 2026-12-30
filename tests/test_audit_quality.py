@@ -13,7 +13,21 @@ from scripts.audit_quality import (
     select_file_index_paths,
     select_source_paths,
     validate_recommendation,
+    SEMANTIC_REVIEW_RULES,
 )
+
+
+class SemanticReviewPromptTests(unittest.TestCase):
+    def test_review_rules_require_call_chain_and_runtime_semantics(self) -> None:
+        self.assertIn("само по себе НЕ доказывает необработанное исключение", SEMANTIC_REVIEW_RULES)
+        self.assertIn("Promise.allSettled", SEMANTIC_REVIEW_RULES)
+        self.assertIn("bash -e {0}", SEMANTIC_REVIEW_RULES)
+        self.assertIn("continue-on-error", SEMANTIC_REVIEW_RULES)
+        self.assertIn("response.ok/status", SEMANTIC_REVIEW_RULES)
+
+    def test_review_rules_require_evidence_for_user_visible_claims(self) -> None:
+        self.assertIn("source_files", SEMANTIC_REVIEW_RULES)
+        self.assertIn("Уверенность выше 0.85", SEMANTIC_REVIEW_RULES)
 
 
 class SourceSelectionTests(unittest.TestCase):
