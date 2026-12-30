@@ -147,6 +147,13 @@ class AIMonsterKeyImportTests(unittest.TestCase):
                 ),
                 override,
             )
+            self.assertEqual(
+                find_aimonster_home(
+                    home=root,
+                    environ={"AIMONSTER_HOME": str(override)},
+                ),
+                override,
+            )
 
     def test_encrypted_value_requires_master_key(self):
         with self.assertRaisesRegex(ValueError, "master key"):
