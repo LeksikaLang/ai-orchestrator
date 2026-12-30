@@ -1175,6 +1175,7 @@ async def maintenance_prompt_action(callback: CallbackQuery, state: FSMContext) 
             })
             await callback.answer("ИИ готовит промпт")
             if isinstance(callback.message, Message):
+                await callback.message.edit_reply_markup(reply_markup=None)
                 await callback.message.answer(
                     f"✨ Запросил промпт для <code>{html.escape(repository)}</code>. "
                     "ИИ пришлёт его отдельным сообщением с кнопками.",
@@ -1186,6 +1187,7 @@ async def maintenance_prompt_action(callback: CallbackQuery, state: FSMContext) 
     if action == "edit":
         await state.set_state(MaintenanceState.waiting_prompt_edit)
         if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer("✏️ Отправь исправленный промпт следующим сообщением.")
         await callback.answer()
         return
@@ -1281,6 +1283,7 @@ async def maintenance_generated_prompt_action(callback: CallbackQuery, state: FS
             await state.set_state(MaintenanceState.waiting_prompt_edit)
             await state.update_data(draft_prompt=prompt)
             if isinstance(callback.message, Message):
+                await callback.message.edit_reply_markup(reply_markup=None)
                 await callback.message.answer("✏️ Отправь изменённый промпт следующим сообщением.")
             await callback.answer()
             return
@@ -1334,6 +1337,7 @@ async def maintenance_report_action(callback: CallbackQuery, state: FSMContext) 
             maintenance_followup_report=run_id,
         )
         if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer(
                 f"✏️ Напиши новый запрос для <code>{html.escape(repository)}</code>. "
                 "Он создаст отдельный PR; текущий PR останется нетронутым.",
