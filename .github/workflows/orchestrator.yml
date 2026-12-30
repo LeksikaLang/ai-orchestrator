@@ -92,6 +92,24 @@ jobs:
           GITHUB_API_URL: https://api.github.com
         run: python scripts/audit_org.py
 
+      - name: Upload complete audit report
+        id: upload-audit-report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-report-${{ github.run_id }}
+          path: audit-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Send final Telegram audit report
+        if: always() && steps.upload-audit-report.outputs.artifact-id != ''
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: python scripts/send_report.py
+
   apply-fix:
     concurrency:
       group: ai-org-apply-fix-${{ github.event.client_payload.repo || github.run_id }}
