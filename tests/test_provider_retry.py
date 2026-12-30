@@ -268,6 +268,42 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(len(providers_seen), 2)
         self.assertIn("bad-provider::bad-model", unavailable)
 
+    def test_provider_router_circuit_breaks_all_models_on_project_billing_block(self) -> None:
+        unavailable: set[str] = set()
+        calls: list[str] = []
+        blocked = FakeResponse(429)
+        blocked.payload = {"error": {"message": "Project spend cap exceeded"}}
+
+        def request_fn(url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return blocked
+
+        response, provider, model = post_with_provider_fallback(
+            [
+                {
+                    "slug": "blocked",
+                    "base_url": "https://blocked.invalid/v1",
+                    "api_key": "blocked-key",
+                    "model_ids": ["model-a", "model-b"],
+                },
+                {
+                    "slug": "backup",
+                    "base_url": "https://backup.invalid/v1",
+                    "api_key": "backup-key",
+                    "model_ids": ["backup-model"],
+                },
+            ],
+            json_body={"messages": []},
+            unavailable_models=unavailable,
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(response.status_code, 429) if provider == "blocked" else None
+        self.assertEqual(provider, "backup")
+        self.assertEqual(model, "backup-model")
+        self.assertEqual(unavailable, {"blocked::model-a", "blocked::model-b"})
+        self.assertEqual(calls, ["model-a"])
+
     def test_provider_router_moves_to_next_vendor_after_rate_limit(self) -> None:
         calls: list[str] = []
 
