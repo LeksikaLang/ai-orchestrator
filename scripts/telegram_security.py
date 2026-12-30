@@ -35,5 +35,6 @@ def is_authorized_private_update(update: Any, allowed_user_ids: Iterable[int]) -
             chat = getattr(message, "chat", None)
         user_id = getattr(user, "id", None)
         chat_type = getattr(chat, "type", None)
-        return user_id in allowed and str(chat_type) == "private"
+        chat_type_value = getattr(chat_type, "value", chat_type)
+        return user_id in allowed and chat_type_value == "private"
     return False
