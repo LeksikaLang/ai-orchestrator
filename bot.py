@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import uuid
 import zipfile
 from typing import Any
 
@@ -76,6 +77,13 @@ class EditPromptState(StatesGroup):
 
 class SetKeyState(StatesGroup):
     waiting_for_key = State()
+
+
+class MaintenanceState(StatesGroup):
+    waiting_schedule_text = State()
+    waiting_repo_prompt = State()
+    waiting_prompt_edit = State()
+    waiting_followup_prompt = State()
 
 
 def allowed(user_id: int | None) -> bool:
@@ -361,6 +369,10 @@ def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="▶️ Запустить аудит сейчас", callback_data="audit:run")],
         [
+            InlineKeyboardButton(text="🧰 Автообслуживание", callback_data="maintenance:setup"),
+            InlineKeyboardButton(text="⏹ Выключить обслуживание", callback_data="maintenance:stop"),
+        ],
+        [
             InlineKeyboardButton(text="🧠 Провайдер аудита", callback_data="providers:a:0"),
             InlineKeyboardButton(text="🛠 Провайдер кодера", callback_data="providers:c:0"),
         ],
@@ -516,8 +528,21 @@ def status_text() -> str:
         if "FREE_LLM_KEYS_JSON" in secret_names and imported_names
         else "⚠️ Free LLM: ключи не импортированы"
     )
+    try:
+        maintenance = json.loads(get_variable("MAINTENANCE_CONFIG", "{}") or "{}")
+    except json.JSONDecodeError:
+        maintenance = {}
+    maintenance_repos = maintenance.get("repos", []) if isinstance(maintenance, dict) else []
+    maintenance_schedule = maintenance.get("schedule", {}) if isinstance(maintenance, dict) else {}
+    maintenance_line = (
+        f"✅ включено · {len(maintenance_repos)} репозиториев · "
+        f"{maintenance_schedule.get('description') or maintenance_schedule.get('cron') or 'расписание не задано'}"
+        if maintenance.get("enabled") is True
+        else "выключено"
+    )
     return (
         "<b>Состояние оркестратора</b>\n\n"
+        f"<b>Автообслуживание:</b> {html.escape(str(maintenance_line))}\n"
         f"<b>Аудит:</b> {html.escape(audit['name'])} / <code>{html.escape(audit['model'])}</code>\n"
         f"Ключ: {current_api_status('a', secret_names)}\n\n"
         f"<b>Кодер:</b> {html.escape(coding['name'])} / <code>{html.escape(coding['model'])}</code>\n"
@@ -628,6 +653,89 @@ def ignored_page_keyboard(page: int) -> InlineKeyboardMarkup:
         rows.append(nav)
     rows.append([InlineKeyboardButton(text="↩️ Меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+
+
+
+def maintenance_schedule_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🕐 Каждый час", callback_data="maintenance:freq:hourly"),
+            InlineKeyboardButton(text="📅 Каждый день", callback_data="maintenance:freq:daily"),
+        ],
+        [InlineKeyboardButton(text="✍️ Своя периодичность", callback_data="maintenance:freq:custom")],
+        [InlineKeyboardButton(text="↩️ Меню", callback_data="menu")],
+    ])
+
+
+def maintenance_repo_keyboard(repositories: list[str], selected: list[str], page: int) -> InlineKeyboardMarkup:
+    page_size = 8
+    page_count = max(1, (len(repositories) + page_size - 1) // page_size)
+    page = max(0, min(page, page_count - 1))
+    start = page * page_size
+    rows: list[list[InlineKeyboardButton]] = []
+    for index, repository in enumerate(repositories[start:start + page_size], start=start):
+        marker = "✅" if repository in selected else "▫️"
+        rows.append([InlineKeyboardButton(
+            text=f"{marker} {repository}"[:60],
+            callback_data=f"marepo:{index}",
+        )])
+    navigation: list[InlineKeyboardButton] = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(text="⬅️", callback_data=f"marepos:{page - 1}"))
+    if page + 1 < page_count:
+        navigation.append(InlineKeyboardButton(text=f"{page + 1}/{page_count}", callback_data=f"marepos:{page}"))
+        navigation.append(InlineKeyboardButton(text="➡️", callback_data=f"marepos:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    rows.append([
+        InlineKeyboardButton(text=f"🟢 Включить ({len(selected)})", callback_data="maenable"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data="macancel"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def maintenance_prompt_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="▶️ Продолжить", callback_data="maprompt:continue"),
+            InlineKeyboardButton(text="❌ Отменить", callback_data="macancel"),
+            InlineKeyboardButton(text="✨ Сгенерируй промпт", callback_data="maprompt:generate"),
+        ]
+    ])
+
+
+def maintenance_prompt_review_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Использовать", callback_data="maprompt:use"),
+        InlineKeyboardButton(text="✏️ Изменить", callback_data="maprompt:edit"),
+        InlineKeyboardButton(text="🗑 Стереть", callback_data="maprompt:clear"),
+    ]])
+
+
+def load_maintenance_ai_draft(draft_id: str) -> dict[str, Any]:
+    raw = get_variable("MAINTENANCE_AI_DRAFTS", "")
+    try:
+        drafts = json.loads(raw) if raw else {}
+    except json.JSONDecodeError as exc:
+        raise ValueError("Черновики AI недоступны: переменная содержит некорректный JSON.") from exc
+    draft = drafts.get(draft_id) if isinstance(drafts, dict) else None
+    if not isinstance(draft, dict):
+        raise LookupError("Черновик уже использован или истёк.")
+    return draft
+
+
+def delete_maintenance_ai_draft(draft_id: str) -> None:
+    raw = get_variable("MAINTENANCE_AI_DRAFTS", "")
+    try:
+        drafts = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        drafts = {}
+    if isinstance(drafts, dict) and draft_id in drafts:
+        drafts.pop(draft_id, None)
+        set_variable("MAINTENANCE_AI_DRAFTS", json.dumps(drafts, ensure_ascii=False))
+
 
 
 def parse_page(value: str) -> int:
