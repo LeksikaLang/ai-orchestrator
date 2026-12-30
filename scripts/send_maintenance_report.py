@@ -97,7 +97,7 @@ def main() -> None:
         "repo": repository, "pr_number": number, "url": pr_url,
         "branch": str((pull.get("head") or {}).get("ref", "")),
         "title": str(pull.get("title", ""))[:180],
-        "created_at": str(pull.get("created_at", "")), "state": "open",
+        "created_at": str(pull.get("created_at", "")), "state": "open",\n        "chat_id": TG_CHAT_ID,
     }
     raw = get_var("MAINTENANCE_REPORTS", "")
     try:
