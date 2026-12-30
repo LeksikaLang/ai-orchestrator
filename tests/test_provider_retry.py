@@ -173,6 +173,45 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(selected, "fallback")
         self.assertEqual(calls, ["primary", "fallback", "fallback"])
 
+    def test_transiently_failing_model_is_skipped_for_rest_of_run(self) -> None:
+        unavailable: set[str] = set()
+        calls: list[str] = []
+        responses = [FakeResponse(503), FakeResponse(503), FakeResponse(200)]
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return responses.pop(0)
+
+        response, selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            unavailable_models=unavailable,
+            max_retries=1,
+            base_delay_seconds=0,
+            request_fn=request_fn,
+            sleep_fn=lambda _seconds: None,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(selected, "fallback")
+        self.assertEqual(unavailable, {"primary"})
+        self.assertEqual(calls, ["primary", "primary", "fallback"])
+
+        second_calls: list[str] = []
+        _response, second_selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            unavailable_models=unavailable,
+            request_fn=lambda _url, *, json, **_kwargs: (
+                second_calls.append(json["model"]) or FakeResponse(200)
+            ),
+        )
+        self.assertEqual(second_selected, "fallback")
+        self.assertEqual(second_calls, ["fallback"])
+
     def test_model_router_uses_primary_when_it_succeeds(self) -> None:
         calls: list[str] = []
 
