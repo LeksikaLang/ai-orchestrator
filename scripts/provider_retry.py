@@ -312,6 +312,10 @@ def post_with_provider_fallback(
             )
             return response, slug, used_model
         except ModelRoutingError as exc:
+            if "Project-wide quota/billing block" in str(exc):
+                # A project-wide block applies to every model on this provider, not only
+                # the individual model that happened to report it first.
+                route_unavailable.update(model_ids)
             unavailable.update(
                 _route_model_key(slug, model)
                 for model in route_unavailable
