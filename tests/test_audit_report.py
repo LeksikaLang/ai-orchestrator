@@ -75,7 +75,7 @@ class AuditReportFormattingTests(unittest.TestCase):
         self.assertIn("src/main.py", text)
         self.assertIn("Предложенное изменение", text)
         self.assertIn("Независимая перепроверка ИИ", text)
-        self.assertIn("второй reviewer", text)
+        self.assertIn("Уверенность второго reviewer", text)
 
     def test_html_is_escaped_in_report_fields(self):
         report = make_report(1)
