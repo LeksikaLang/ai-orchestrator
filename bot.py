@@ -283,7 +283,7 @@ def report_keyboard(run_id: str, report: dict[str, Any], page: int) -> InlineKey
             rows.append([
                 InlineKeyboardButton(text="🔍", callback_data=f"detail:{run_id}:{index}"),
                 InlineKeyboardButton(text="✅", callback_data=f"apply:{run_id}:{index}:{page}"),
-                InlineKeyboardButton(text="🚫", callback_data=f"reject:{run_id}:{index}:{page}"),
+                InlineKeyboardButton(text="❌", callback_data=f"reject:{run_id}:{index}:{page}"),
                 InlineKeyboardButton(text="✏️", callback_data=f"custom:{run_id}:{index}:{page}"),
             ])
         else:
@@ -314,7 +314,7 @@ def detail_keyboard(run_id: str, index: int, page: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="✅", callback_data=f"apply:{run_id}:{index}:d"),
-            InlineKeyboardButton(text="🚫", callback_data=f"reject:{run_id}:{index}:d"),
+            InlineKeyboardButton(text="❌", callback_data=f"reject:{run_id}:{index}:d"),
             InlineKeyboardButton(text="✏️", callback_data=f"custom:{run_id}:{index}:d"),
         ],
         [InlineKeyboardButton(text="✖️", callback_data=f"close:{run_id}:{index}")],
@@ -1124,6 +1124,8 @@ async def _report_action_context(callback: CallbackQuery, state: FSMContext):
     item = report["items"][index]
     if item.get("status") != "recommendation":
         raise ValueError("У этого репозитория нет предложения для изменения")
+    if _REPORT_DECISIONS.get(f"{run_id}:{index}"):
+        raise ValueError("Это предложение уже обработано в текущем сеансе бота")
     repository = str(item.get("repository", ""))
     owner = repository.split("/", 1)[0].casefold()
     if owner not in {ORG_NAME.casefold(), PERSONAL_OWNER.casefold()}:
