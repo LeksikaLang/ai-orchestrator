@@ -69,7 +69,7 @@ if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", ORCHESTRATOR_REPO):
     raise RuntimeError("ORCHESTRATOR_REPO must look like owner/repository")
 
 bot = Bot(token=TG_TOKEN)
-dp = Dispatcher(storage=MemoryStorage(), disable_fsm=True)
+dp = Dispatcher(disable_fsm=True)
 
 _REPORT_CACHE: dict[str, dict[str, Any]] = {}
 _REPORT_DECISIONS: dict[str, str] = {}
@@ -109,7 +109,6 @@ async def telegram_allowlist_gate(handler, update: Update, data: dict[str, Any])
 
 # Re-enable aiogram FSM only after the owner gate. Untrusted updates never reach it.
 dp.update.outer_middleware(dp.fsm)
-dp.shutdown.register(dp.fsm.close)
 
 
 def gh_request(method: str, path: str, *, json_body: dict[str, Any] | None = None) -> requests.Response:
