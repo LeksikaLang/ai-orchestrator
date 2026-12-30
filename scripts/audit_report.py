@@ -119,29 +119,29 @@ def format_report_detail(report: dict[str, Any], index: int) -> str:
     lines = [f"📦 <b>{repository}</b>"]
     if status == "skipped":
         lines.extend(["▫️ <b>Рекомендация не выдана</b>", _escape(item.get("reason", "Причина не указана"))])
-        return "\n".join(lines)[:3900]
+        return "\n".join(lines)
     if status != "recommendation":
         lines.extend(["⚠️ <b>Репозиторий не удалось проверить</b>", _escape(item.get("reason", "Причина не указана"))])
-        return "\n".join(lines)[:3900]
+        return "\n".join(lines)
 
     recommendation = item.get("recommendation") or {}
     lines.extend([
         "",
         f"🎯 <b>{_escape(recommendation.get('title'))}</b>",
         "",
-        f"⚠️ <b>Проблема</b>\n{_escape(recommendation.get('problem'))}",
+        f"⚠️ <b>Проблема</b>\n{_escape(_clip(recommendation.get('problem'), 520))}",
         "",
         "🔎 <b>Подтверждение</b>",
     ])
     for evidence in recommendation.get("evidence", [])[:3]:
-        path = _escape(evidence.get("path"))
-        detail = _escape(evidence.get("detail"))
+        path = _escape(_clip(evidence.get("path"), 180))
+        detail = _escape(_clip(evidence.get("detail"), 260))
         lines.append(f"• <code>{path}</code>\n{detail}")
     lines.extend([
         "",
-        f"🛠 <b>Предложенное изменение</b>\n{_escape(recommendation.get('change'))}",
+        f"🛠 <b>Предложенное изменение</b>\n{_escape(_clip(recommendation.get('change'), 560))}",
         "",
-        f"🧪 <b>Проверка</b>\n{_escape(recommendation.get('verification'))}",
+        f"🧪 <b>Проверка</b>\n{_escape(_clip(recommendation.get('verification'), 250))}",
     ])
     confidence = recommendation.get("confidence")
     if isinstance(confidence, (int, float)):
@@ -153,7 +153,7 @@ def format_report_detail(report: dict[str, Any], index: int) -> str:
     lines.extend([
         "",
         f"🤖 <b>Независимая перепроверка ИИ: {badge} {label}</b>",
-        _escape(review.get("reason", "Повторная оценка недоступна; требуется ручная проверка.")),
+        _escape(_clip(review.get("reason", "Повторная оценка недоступна; требуется ручная проверка."), 340)),
     ])
     review_confidence = review.get("confidence")
     if isinstance(review_confidence, (int, float)):
@@ -192,7 +192,7 @@ def format_review_summary(report: dict[str, Any]) -> str:
         ]
         if not matching:
             continue
-        names = [str(item.get("repository", "")) for item in matching[:12]]
+        names = [str(item.get("repository", "")) for item in matching[:5]]
         extra = len(matching) - len(names)
         lines.append(f"<b>{title}</b>")
         lines.append(", ".join(_escape(name) for name in names) + (f" и ещё {extra}" if extra else ""))
