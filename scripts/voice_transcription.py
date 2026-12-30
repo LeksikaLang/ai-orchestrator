@@ -12,6 +12,7 @@ MAX_VOICE_SECONDS = 300
 
 _MODEL = None
 _MODEL_LOCK = Lock()
+_TRANSCRIBE_LOCK = Lock()
 
 
 def validate_voice_payload(audio: bytes) -> None:
@@ -62,13 +63,16 @@ def transcribe_voice_bytes(audio: bytes) -> str:
         handle.write(audio)
 
     try:
-        segments, _info = model.transcribe(
-            str(temp_path),
-            beam_size=3,
-            vad_filter=True,
-            condition_on_previous_text=False,
-        )
-        text = " ".join(segment.text.strip() for segment in segments if segment.text.strip())
+        # CTranslate2 model inference is serialized so concurrent voice notes
+        # do not contend for the same CPU model instance.
+        with _TRANSCRIBE_LOCK:
+            segments, _info = model.transcribe(
+                str(temp_path),
+                beam_size=3,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+            text = " ".join(segment.text.strip() for segment in segments if segment.text.strip())
         text = " ".join(text.split())
         if not text:
             raise ValueError("Не удалось распознать речь. Попробуй наговорить чуть чётче.")
