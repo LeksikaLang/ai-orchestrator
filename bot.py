@@ -534,10 +534,11 @@ def status_text() -> str:
         maintenance = {}
     maintenance_repos = maintenance.get("repos", []) if isinstance(maintenance, dict) else []
     maintenance_schedule = maintenance.get("schedule", {}) if isinstance(maintenance, dict) else {}
+    maintenance_enabled = isinstance(maintenance, dict) and maintenance.get("enabled") is True
     maintenance_line = (
         f"✅ включено · {len(maintenance_repos)} репозиториев · "
         f"{maintenance_schedule.get('description') or maintenance_schedule.get('cron') or 'расписание не задано'}"
-        if maintenance.get("enabled") is True
+        if maintenance_enabled
         else "выключено"
     )
     return (
@@ -2224,7 +2225,8 @@ async def help_message(message: Message) -> None:
         "/start или /menu — панель управления\n"
         "/status — текущие провайдеры и настройки\n"
         "/id — Telegram user ID и chat ID\n\n"
-        "Кнопки в карточках аудита запускают PR, отклоняют рекомендацию или позволяют добавить свои указания."
+        "Кнопки в карточках аудита запускают PR, отклоняют рекомендацию или позволяют добавить свои указания.\n"
+        "Автообслуживание: выбери расписание и репозитории; бот создаст отдельные PR с отчётами и ручным управлением слиянием."
     )
 
 
