@@ -191,14 +191,14 @@ def main() -> None:
     additions = sum(int(item.get("additions") or 0) for item in files)
     deletions = sum(int(item.get("deletions") or 0) for item in files)
     lines = [
-        f"• <code>{esc(item.get('filename', ''))}</code> "
+        f"• <code>{esc(str(item.get('filename', ''))[:140])}</code> "
         f"(<code>+{int(item.get('additions') or 0)}/-{int(item.get('deletions') or 0)}</code>)"
-        for item in files[:12]
+        for item in files[:8]
     ]
-    if len(files) > 12:
-        lines.append(f"• и ещё {len(files) - 12} файлов")
-    task = " ".join(str(payload.get("prompt", "")).split())[:420]
-    summary = summarize_changes(files, pull)
+    if len(files) > 8:
+        lines.append(f"• и ещё {len(files) - 8} файлов")
+    task = " ".join(str(payload.get("prompt", "")).split())[:250]
+    summary = summarize_changes(files, pull)[:700]
     text = (
         "🧰 <b>Техобслуживание завершено</b>\n\n"
         f"📦 Репозиторий: <code>{esc(repository)}</code>\n"
