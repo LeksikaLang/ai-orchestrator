@@ -18,7 +18,7 @@ ORG = os.environ.get("ORG_NAME", "leksikalang").casefold()
 PERSONAL = os.environ.get("PERSONAL_OWNER", "zmlsaggg").casefold()
 GH_PAT = os.environ.get("GH_PAT", "").strip()
 GH_PERSONAL_PAT = os.environ.get("GH_PERSONAL_PAT", "").strip()
-LIMIT = max(1, min(10, int(os.environ.get("MAINTENANCE_DISPATCH_LIMIT", "3"))))
+LIMIT = max(1, min(10, int(os.environ.get("MAINTENANCE_DISPATCH_LIMIT", "1"))))
 
 
 def headers(token: str) -> dict[str, str]:
