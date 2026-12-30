@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import html
 import io
 import json
@@ -844,7 +845,14 @@ async def _maintenance_accept_current_prompt(message: Message, state: FSMContext
         await _maintenance_show_current_prompt(message, state)
         return
     await message.answer("✅ Промпты для всех проектов собраны. Сохраняю конфигурацию…")
-    await _maintenance_finish(message, state)
+    try:
+        await _maintenance_finish(message, state)
+    except Exception as exc:
+        await message.answer(
+            f"⚠️ Не удалось сохранить конфигурацию: <code>{html.escape(type(exc).__name__)}</code>. "
+            "Проверь права GitHub Variables. При слишком большом размере начни настройку заново и выбери меньше проектов.",
+            parse_mode=ParseMode.HTML,
+        )
 
 
 async def _maintenance_finish(message: Message, state: FSMContext) -> None:
@@ -866,6 +874,7 @@ async def _maintenance_finish(message: Message, state: FSMContext) -> None:
         "schedule": schedule,
         "repos": entries,
         "updated_by": str(message.from_user.id if message.from_user else ""),
+        "enabled_at": datetime.now(timezone.utc).isoformat(),
     }
     encoded = json.dumps(config, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode("utf-8")) > 38000:
