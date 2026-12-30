@@ -242,7 +242,22 @@ def main() -> None:
     payload = event.get("client_payload")
     if not isinstance(payload, dict):
         raise RuntimeError("repository_dispatch client_payload is invalid")
-    process(str(event.get("action", "")), payload)
+    action = str(event.get("action", ""))
+    try:
+        process(action, payload)
+    except Exception as exc:
+        chat_id = str(payload.get("chat_id", "")).strip()
+        if chat_id and TG_TOKEN:
+            try:
+                send_telegram(
+                    chat_id,
+                    f"⚠️ Не удалось обработать настройку автообслуживания: <code>{html.escape(type(exc).__name__)}</code>. "
+                    "Проверь Actions → Scheduled AI Maintenance.",
+                    [],
+                )
+            except requests.RequestException:
+                pass
+        raise
 
 
 if __name__ == "__main__":
