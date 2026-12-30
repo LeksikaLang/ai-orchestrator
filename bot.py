@@ -717,7 +717,7 @@ async def run_audit_callback(callback: CallbackQuery) -> None:
         await callback.answer("Аудит отправлен в GitHub Actions")
         if callback.message:
             await callback.message.answer(
-                "⏳ Запущен аудит организации. Карточки появятся здесь по мере проверки репозиториев."
+                "⏳ Запущен аудит организации. Один итоговый отчёт появится после проверки репозиториев."
             )
     except Exception as exc:  # noqa: BLE001
         await callback.answer(f"Не удалось запустить: {type(exc).__name__}", show_alert=True)
