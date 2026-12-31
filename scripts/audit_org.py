@@ -780,7 +780,9 @@ def review_recommendations(
         "Ты — независимый второй reviewer, проверяющий рекомендации другого AI-аудитора. "
         "Твоя задача — активно искать false positives, уже существующую обработку, неверные "
         "предпосылки, неверное понимание API/runtime и несоразмерные предложения. Не защищай "
-        "первого аудитора и не соглашайся с ним по умолчанию. Изучи полный доступный source_excerpt, "
+        "первого аудитора и не соглашайся с ним по умолчанию. Изучи все related_source_files: "
+        "проверяемый файл, вызывающие обработчики, helper-модули и тесты. Не ограничивайся "
+        "файлом, процитированным первым аудитором. "
         "сверь audit quote с исходником и ищи уже существующие проверки в том же файле и связанных потоках. "
         "Особенно проверяй response.ok, try/finally, caller-level catch, валидацию входов, таймауты, "
         "guards, cleanup, транзакции и тесты. Предложение «добавить X» отклоняй, если X уже реализовано "
@@ -797,7 +799,8 @@ def review_recommendations(
         "confidence — уверенность именно во втором вердикте от 0 до 1. "
         'Верни только JSON: {"reviews":[{"id":0,"verdict":"apply|verify|reject",'
         '"source_check":"missing_confirmed|already_present|insufficient_evidence",'
-        '"verified_quote":"дословная цитата из source_excerpt или пустая строка при insufficient_evidence",'
+        '"verified_path":"точный путь из related_source_files или пустая строка при insufficient_evidence",'
+        '"verified_quote":"дословная цитата из указанного файла или пустая строка при insufficient_evidence",'
         '"reason":"короткое обоснование","confidence":0.0}]}. '
         "source_check=missing_confirmed разрешён только если нужной защиты действительно нет; "
         "already_present означает, что рекомендация уже закрыта существующим кодом; "
@@ -826,6 +829,7 @@ def review_recommendations(
                 "title": recommendation.get("title", ""),
                 "problem": recommendation.get("problem", ""),
                 "evidence": evidence,
+                "related_source_files": item.get("source_evidence") or {},
                 "proposed_change": recommendation.get("change", ""),
                 "verification": recommendation.get("verification", ""),
                 "original_confidence": recommendation.get("confidence", 0),
@@ -854,16 +858,18 @@ def review_recommendations(
                 entry = indexed[review_id]
                 verdict = str(entry.get("verdict", "")).strip().casefold()
                 source_check = str(entry.get("source_check", "")).strip().casefold()
+                verified_path = str(entry.get("verified_path", "")).strip()
                 verified_quote = str(entry.get("verified_quote", "")).strip()
                 matching_candidate = next((candidate for candidate in compact if candidate["id"] == review_id), {})
-                available_source = "\n".join(
-                    str(evidence.get("source_excerpt", ""))
-                    for evidence in matching_candidate.get("evidence", [])
-                )
+                related_sources = matching_candidate.get("related_source_files") or {}
+                available_source = related_sources.get(verified_path, "") if isinstance(related_sources, dict) else ""
                 if source_check not in {"missing_confirmed", "already_present", "insufficient_evidence"}:
                     raise ResponseValidationError(f"second reviewer returned an invalid source_check for id {review_id}")
-                if source_check != "insufficient_evidence" and not source_quote_matches(verified_quote, available_source):
-                    raise ResponseValidationError(f"second reviewer quote does not match supplied source for id {review_id}")
+                if source_check != "insufficient_evidence" and (
+                    verified_path not in related_sources
+                    or not source_quote_matches(verified_quote, available_source)
+                ):
+                    raise ResponseValidationError(f"second reviewer quote/path does not match supplied source for id {review_id}")
                 reason = re.sub(r"\s+", " ", str(entry.get("reason", ""))).strip()
                 try:
                     confidence = float(entry.get("confidence"))
@@ -922,6 +928,7 @@ def review_recommendations(
                     item["review"] = {
                         "verdict": "verify",
                         "source_check": "insufficient_evidence",
+                        "verified_path": "",
                         "verified_quote": "",
                         "reason": "Второй reviewer не вернул проверяемый вердикт; нужна ручная проверка.",
                         "confidence": 0.0,
@@ -937,6 +944,7 @@ def review_recommendations(
                     item["review"] = {
                         "verdict": verdict,
                         "source_check": source_check,
+                        "verified_path": verified_path[:240],
                         "verified_quote": verified_quote[:350],
                         "reason": reason[:420],
                         "confidence": max(0.0, min(1.0, confidence)),
@@ -953,6 +961,7 @@ def review_recommendations(
                 item["review"] = {
                     "verdict": "verify",
                     "source_check": "insufficient_evidence",
+                    "verified_path": "",
                     "verified_quote": "",
                     "reason": "Повторная проверка ИИ не завершилась. Не считать исходную рекомендацию подтверждённой.",
                     "confidence": 0.0,
@@ -1102,8 +1111,8 @@ def main() -> None:
             else:
                 evidence_paths = [entry["path"] for entry in recommendation.get("evidence", [])]
                 source_evidence = {
-                    path: str((context.get("source_files") or {}).get(path, ""))[:min(SOURCE_FILE_CHAR_LIMIT, 7000)]
-                    for path in evidence_paths
+                    path: str(source)[:min(SOURCE_FILE_CHAR_LIMIT, 7000 if path in evidence_paths else 3000)]
+                    for path, source in (context.get("source_files") or {}).items()
                 }
                 report_items.append({
                     "repository": full_name,
