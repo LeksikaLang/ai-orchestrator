@@ -29,7 +29,12 @@ try:
         validate_recommendation,
         SEMANTIC_REVIEW_RULES,
     )
-    from scripts.provider_retry import ModelRoutingError, post_with_provider_fallback
+    from scripts.provider_retry import (
+        ModelRoutingError,
+        ResponseValidationError,
+        extract_chat_completion_text,
+        post_with_provider_fallback,
+    )
 except ModuleNotFoundError:  # Running this file directly from the scripts directory.
     from provider_catalog import get_provider, get_model, provider_base_url, chat_models
     from audit_quality import (
@@ -46,7 +51,12 @@ except ModuleNotFoundError:  # Running this file directly from the scripts direc
         validate_recommendation,
         SEMANTIC_REVIEW_RULES,
     )
-    from provider_retry import ModelRoutingError, post_with_provider_fallback
+    from provider_retry import (
+        ModelRoutingError,
+        ResponseValidationError,
+        extract_chat_completion_text,
+        post_with_provider_fallback,
+    )
 
 ORG_NAME = os.getenv("ORG_NAME", "leksikalang").strip()
 PERSONAL_OWNER = os.getenv("PERSONAL_OWNER", "zmlsaggg").strip()
@@ -280,6 +290,29 @@ def select_files_for_audit(
         "allowed_paths": candidate_paths[:FILE_INDEX_MAX_PATHS],
         "max_files": MAX_SOURCE_FILES,
     }
+    validated_selection: dict[str, Any] = {}
+
+    def validate_selector_response(response: Any) -> None:
+        raw = _response_text(response)
+        try:
+            payload = _decode_model_json(raw)
+        except (ValueError, TypeError) as exc:
+            raise ResponseValidationError(
+                f"file selector did not return valid JSON ({type(exc).__name__})"
+            ) from exc
+        paths = payload.get("paths")
+        if not isinstance(paths, list):
+            raise ResponseValidationError("file selector JSON does not contain a paths array")
+        selected_paths = parse_selected_source_paths(
+            json.dumps(payload, ensure_ascii=False),
+            allowed_paths=set(candidate_paths),
+            max_files=MAX_SOURCE_FILES,
+        )
+        if not selected_paths:
+            raise ResponseValidationError("file selector JSON contains no allowed live source paths")
+        validated_selection["paths"] = selected_paths
+        validated_selection["focus"] = str(payload.get("focus", "")).strip()[:500]
+
     try:
         response, used_provider, used_model = post_with_provider_fallback(
             provider_routes,
@@ -298,6 +331,7 @@ def select_files_for_audit(
             timeout=(15, 60),
             unavailable_models=unavailable_models,
             max_retries=API_RETRIES,
+            response_validator=validate_selector_response,
             on_retry=lambda event: print(
                 f"File selector for {repo.get('full_name')}: {event}"
             ),
@@ -305,22 +339,9 @@ def select_files_for_audit(
                 f"File selector switched {previous} -> {current} ({reason[:250]})"
             ),
         )
-        payload = response.json()
-        raw = payload["choices"][0]["message"]["content"]
-        if isinstance(raw, list):
-            raw = " ".join(
-                part.get("text", "") for part in raw if isinstance(part, dict)
-            )
-        selected = parse_selected_source_paths(
-            raw if isinstance(raw, str) else "",
-            allowed_paths=set(candidate_paths),
-            max_files=MAX_SOURCE_FILES,
-        )
+        selected = validated_selection.get("paths", [])
+        focus = validated_selection.get("focus", "")
         if selected:
-            try:
-                focus = str(json.loads(raw).get("focus", "")).strip()[:500]
-            except (TypeError, ValueError, json.JSONDecodeError):
-                focus = ""
             print(
                 f"LLM selected {len(selected)} files for {repo.get('full_name')} "
                 f"using {used_provider}/{used_model}: {', '.join(selected)}"
@@ -330,8 +351,12 @@ def select_files_for_audit(
             f"File selector returned no valid paths for {repo.get('full_name')}; "
             "using deterministic ranking"
         )
-    except ModelRoutingError:
-        raise
+    except ModelRoutingError as exc:
+        print(
+            f"File selector exhausted all usable providers for {repo.get('full_name')}; "
+            f"using deterministic ranking ({str(exc)[:300]})"
+        )
+        return fallback, "deterministic path ranking fallback"
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         print(
             f"File selector response invalid for {repo.get('full_name')}: "
@@ -453,20 +478,28 @@ def get_repo_context(
     }
 
 def configured_audit_model_route(provider: dict[str, Any]) -> list[str]:
-    """Return the primary model followed by catalog-validated fallback models."""
-    route = [MODEL_ID]
-    raw_fallbacks = os.getenv("AUDIT_FALLBACK_MODEL_IDS", "").strip()
-    if not raw_fallbacks and PROVIDER_SLUG == "google-ai-studio":
-        raw_fallbacks = ",".join(DEFAULT_GEMINI_FALLBACK_MODEL_IDS)
+    """Return only model IDs belonging to this provider's own catalog."""
+    provider_slug = str(provider.get("slug") or "").casefold()
+    route: list[str] = []
 
-    for candidate in raw_fallbacks.split(","):
-        model_id = candidate.strip()
-        if not model_id or model_id in route:
-            continue
-        if get_model(provider, model_id):
-            route.append(model_id)
+    if provider_slug == PROVIDER_SLUG.casefold():
+        if get_model(provider, MODEL_ID):
+            route.append(MODEL_ID)
         else:
-            print(f"Audit fallback skipped: {model_id} is not in the selected provider catalog")
+            raise RuntimeError(f"Model {MODEL_ID} is not available for {PROVIDER_SLUG}")
+
+    # Gemini fallback IDs are meaningful only on Google AI Studio. In particular,
+    # never validate them against the primary provider when that provider is Kilo,
+    # OpenRouter, Requesty, or another independent gateway.
+    if provider_slug == "google-ai-studio":
+        raw_fallbacks = os.getenv("AUDIT_FALLBACK_MODEL_IDS", "").strip()
+        if not raw_fallbacks:
+            raw_fallbacks = ",".join(DEFAULT_GEMINI_FALLBACK_MODEL_IDS)
+        for candidate in raw_fallbacks.split(","):
+            model_id = candidate.strip()
+            if model_id and model_id not in route and get_model(provider, model_id):
+                route.append(model_id)
+
     return route
 
 
@@ -513,7 +546,12 @@ def build_audit_provider_routes(primary_provider: dict[str, Any]) -> list[dict[s
         if not provider or provider.get("free_tier") not in free_tiers:
             print(f"Imported provider skipped (unsupported or not permanent-free): {slug}")
             continue
-        models = [model["id"] for model in chat_models(provider)[:3]]
+        models = configured_audit_model_route(provider)
+        for model in chat_models(provider)[:3]:
+            model_id = str(model.get("id") or "").strip()
+            if model_id and model_id not in models:
+                models.append(model_id)
+        models = models[:6]
         if not models:
             continue
         routes.append({
@@ -578,6 +616,33 @@ def analyze_repository(
         "а не желание непременно выдать совет.\n\n"
         + SEMANTIC_REVIEW_RULES
     )
+    validated_audit_result: dict[str, Any] = {}
+
+    def validate_audit_response(response: Any) -> None:
+        raw = _response_text(response)
+        try:
+            payload = _decode_model_json(raw)
+        except (ValueError, TypeError) as exc:
+            raise ResponseValidationError(
+                f"audit model did not return valid JSON ({type(exc).__name__})"
+            ) from exc
+
+        status = str(payload.get("status", "recommendation")).strip().casefold()
+        recommendation, reason = validate_recommendation(
+            json.dumps(payload, ensure_ascii=False),
+            allowed_source_paths=set(source_files),
+        )
+        if status == "skip" and recommendation is None:
+            validated_audit_result["recommendation"] = None
+            validated_audit_result["reason"] = reason
+            return
+        if status != "recommendation" or recommendation is None:
+            raise ResponseValidationError(
+                f"audit response failed evidence/schema validation: {reason[:220]}"
+            )
+        validated_audit_result["recommendation"] = recommendation
+        validated_audit_result["reason"] = ""
+
     response, used_provider, used_model = post_with_provider_fallback(
         provider_routes,
         json_body={
@@ -599,6 +664,7 @@ def analyze_repository(
         timeout=(20, 120),
         unavailable_models=unavailable_models,
         max_retries=API_RETRIES,
+        response_validator=validate_audit_response,
         on_retry=lambda event: print(
             f"Provider router for {repo.get('full_name')}: {event}"
         ),
@@ -609,55 +675,66 @@ def analyze_repository(
     )
     used_model = f"{used_provider}/{used_model}"
     print(f"Provider selected for {repo.get('full_name')}: {used_model}")
-    payload = response.json()
-    try:
-        result = payload["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError("Provider returned an unexpected chat-completion response") from exc
-    if isinstance(result, list):
-        result = " ".join(
-            part.get("text", "") for part in result if isinstance(part, dict)
-        )
-    if not isinstance(result, str) or not result.strip():
-        return None, "model returned an empty response", used_model
-    recommendation, reason = validate_recommendation(
-        result,
-        allowed_source_paths=set(source_files),
+    return (
+        validated_audit_result.get("recommendation"),
+        validated_audit_result.get("reason", ""),
+        used_model,
     )
-    return recommendation, reason, used_model
 
 
 def _response_text(response: Any) -> str:
-    payload = response.json()
-    try:
-        value = payload["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError("Provider returned an unexpected chat-completion response") from exc
-    if isinstance(value, list):
-        value = " ".join(
-            part.get("text", "") for part in value if isinstance(part, dict)
-        )
-    if not isinstance(value, str) or not value.strip():
-        raise RuntimeError("Provider returned an empty review response")
-    return value.strip()
+    """Read text from any supported provider response schema."""
+    return extract_chat_completion_text(response)
 
 
 def _decode_model_json(raw: str) -> dict[str, Any]:
+    """Decode the first complete JSON object, respecting quoted braces and escapes."""
     text = raw.strip()
     fence = chr(96) * 3
     if text.startswith(fence):
         text = re.sub(r"^" + re.escape(fence) + r"(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*" + re.escape(fence) + r"$", "", text)
+
     try:
         payload = json.loads(text)
+        if isinstance(payload, dict):
+            return payload
     except json.JSONDecodeError:
-        left, right = text.find("{"), text.rfind("}")
-        if left < 0 or right <= left:
-            raise ValueError("review model did not return a JSON object")
-        payload = json.loads(text[left:right + 1])
-    if not isinstance(payload, dict):
-        raise ValueError("review model response is not an object")
-    return payload
+        pass
+
+    in_string = False
+    escaped = False
+    depth = 0
+    start = -1
+    for index, character in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif character == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                candidate = text[start:index + 1]
+                try:
+                    payload = json.loads(candidate)
+                except json.JSONDecodeError:
+                    start = -1
+                    continue
+                if isinstance(payload, dict):
+                    return payload
+                start = -1
+
+    raise ValueError("model did not return a complete valid JSON object")
 
 
 def _fallback_review_summary(items: list[dict[str, Any]]) -> str:
@@ -733,6 +810,40 @@ def review_recommendations(
                 "verification": recommendation.get("verification", ""),
                 "original_confidence": recommendation.get("confidence", 0),
             })
+        validated_review_payload: dict[str, Any] = {}
+        expected_review_ids = {index for index, _item in batch}
+
+        def validate_review_response(response: Any) -> None:
+            try:
+                payload = _decode_model_json(_response_text(response))
+            except (ValueError, TypeError) as exc:
+                raise ResponseValidationError(
+                    f"second reviewer did not return valid JSON ({type(exc).__name__})"
+                ) from exc
+            raw_reviews = payload.get("reviews")
+            if not isinstance(raw_reviews, list):
+                raise ResponseValidationError("second reviewer JSON lacks a reviews array")
+            indexed = {
+                entry.get("id"): entry
+                for entry in raw_reviews
+                if isinstance(entry, dict) and isinstance(entry.get("id"), int)
+            }
+            if len(raw_reviews) != len(expected_review_ids) or set(indexed) != expected_review_ids:
+                raise ResponseValidationError("second reviewer did not return exactly one result per requested id")
+            for review_id in expected_review_ids:
+                entry = indexed[review_id]
+                verdict = str(entry.get("verdict", "")).strip().casefold()
+                reason = re.sub(r"\s+", " ", str(entry.get("reason", ""))).strip()
+                try:
+                    confidence = float(entry.get("confidence"))
+                except (TypeError, ValueError):
+                    confidence = -1.0
+                if verdict not in {"apply", "verify", "reject"} or len(reason) < 12:
+                    raise ResponseValidationError(f"second reviewer returned an invalid verdict for id {review_id}")
+                if not 0.0 <= confidence <= 1.0:
+                    raise ResponseValidationError(f"second reviewer returned invalid confidence for id {review_id}")
+            validated_review_payload["payload"] = payload
+
         try:
             response, used_provider, used_model = post_with_provider_fallback(
                 reviewer_routes,
@@ -752,13 +863,14 @@ def review_recommendations(
                 timeout=(20, 120),
                 unavailable_models=unavailable_models,
                 max_retries=API_RETRIES,
+                response_validator=validate_review_response,
                 on_retry=lambda event: print(f"Second-pass reviewer: {event}"),
                 on_fallback=lambda previous, current, reason: print(
                     f"Second-pass reviewer switched {previous} -> {current}: {reason[:250]}"
                 ),
             )
             used_model = f"{used_provider}/{used_model}"
-            payload = _decode_model_json(_response_text(response))
+            payload = validated_review_payload["payload"]
             raw_reviews = payload.get("reviews")
             indexed = {
                 entry.get("id"): entry
@@ -811,6 +923,20 @@ def review_recommendations(
         }
         for _index, item in candidates
     ]
+    validated_summary: dict[str, str] = {}
+
+    def validate_summary_response(response: Any) -> None:
+        try:
+            payload = _decode_model_json(_response_text(response))
+        except (ValueError, TypeError) as exc:
+            raise ResponseValidationError(
+                f"review synthesis did not return valid JSON ({type(exc).__name__})"
+            ) from exc
+        summary_text = re.sub(r"\s+", " ", str(payload.get("summary", ""))).strip()
+        if len(summary_text) < 40:
+            raise ResponseValidationError("AI review summary is missing or too short")
+        validated_summary["text"] = summary_text
+
     try:
         response, summary_provider, summary_model_id = post_with_provider_fallback(
             reviewer_routes,
@@ -840,12 +966,10 @@ def review_recommendations(
             timeout=(20, 120),
             unavailable_models=unavailable_models,
             max_retries=API_RETRIES,
+            response_validator=validate_summary_response,
         )
         summary_model = f"{summary_provider}/{summary_model_id}"
-        summary_payload = _decode_model_json(_response_text(response))
-        summary = re.sub(r"\s+", " ", str(summary_payload.get("summary", ""))).strip()
-        if len(summary) < 40:
-            raise ValueError("AI review summary is too short")
+        summary = validated_summary["text"]
         return summary[:1600], summary_model
     except Exception as exc:  # noqa: BLE001
         print(f"AI review synthesis unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
