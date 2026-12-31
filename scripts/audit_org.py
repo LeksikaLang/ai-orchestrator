@@ -304,7 +304,7 @@ def select_files_for_audit(
         if not isinstance(paths, list):
             raise ResponseValidationError("file selector JSON does not contain a paths array")
         selected_paths = parse_selected_source_paths(
-            raw,
+            json.dumps(payload, ensure_ascii=False),
             allowed_paths=set(candidate_paths),
             max_files=MAX_SOURCE_FILES,
         )
@@ -629,7 +629,7 @@ def analyze_repository(
 
         status = str(payload.get("status", "recommendation")).strip().casefold()
         recommendation, reason = validate_recommendation(
-            raw,
+            json.dumps(payload, ensure_ascii=False),
             allowed_source_paths=set(source_files),
         )
         if status == "skip" and recommendation is None:
@@ -828,7 +828,7 @@ def review_recommendations(
                 for entry in raw_reviews
                 if isinstance(entry, dict) and isinstance(entry.get("id"), int)
             }
-            if set(indexed) != expected_review_ids:
+            if len(raw_reviews) != len(expected_review_ids) or set(indexed) != expected_review_ids:
                 raise ResponseValidationError("second reviewer did not return exactly one result per requested id")
             for review_id in expected_review_ids:
                 entry = indexed[review_id]
