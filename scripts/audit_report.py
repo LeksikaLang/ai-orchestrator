@@ -6,6 +6,11 @@ import html
 import math
 from typing import Any
 
+try:
+    from scripts.audit_quality import review_decision_is_actionable
+except ModuleNotFoundError:
+    from audit_quality import review_decision_is_actionable
+
 REPORT_PAGE_SIZE = 8
 VERDICT_LABELS = {
     "apply": ("✅", "стоит применить"),
@@ -43,12 +48,21 @@ def report_page_items(
     return list(enumerate(items[start:start + REPORT_PAGE_SIZE], start=start))
 
 
+def is_actionable_report_item(item: dict[str, Any]) -> bool:
+    """Only recommendations cleared by the independent source review may expose fix actions."""
+    return (
+        item.get("status") == "recommendation"
+        and review_decision_is_actionable(item.get("review"))
+    )
+
+
 def review_counts(report: dict[str, Any]) -> dict[str, int]:
     counts = {"apply": 0, "verify": 0, "reject": 0}
     for item in report_items(report):
-        if item.get("status") != "recommendation":
+        review = item.get("review")
+        if not isinstance(review, dict):
             continue
-        verdict = (item.get("review") or {}).get("verdict", "verify")
+        verdict = str(review.get("verdict", "verify")).strip().casefold()
         counts[verdict if verdict in counts else "verify"] += 1
     return counts
 
@@ -63,14 +77,16 @@ def format_report_page(report: dict[str, Any], page: int = 0) -> str:
     page_count = report_page_count(report)
     page = max(0, min(int(page), page_count - 1))
     counts = review_counts(report)
-    recommendations = sum(item.get("status") == "recommendation" for item in items)
+    recommendations = sum(is_actionable_report_item(item) for item in items)
+    needs_review = sum(item.get("status") == "needs_review" for item in items)
+    rejected = sum(item.get("status") == "rejected" for item in items)
     skipped = sum(item.get("status") == "skipped" for item in items)
     errors = sum(item.get("status") == "error" for item in items)
     checked = report.get("checked_repositories", len(items))
     run_id = _escape(report.get("run_id", ""))
     lines = [
         "🧾 <b>Финальный отчёт аудита</b>",
-        f"Проверено: <b>{checked}</b> · предложений: <b>{recommendations}</b> · пропущено: <b>{skipped}</b> · ошибок: <b>{errors}</b>",
+        f"Проверено: <b>{checked}</b> · подтверждено: <b>{recommendations}</b> · вручную: <b>{needs_review}</b> · отклонено: <b>{rejected}</b> · пропущено: <b>{skipped}</b> · ошибок: <b>{errors}</b>",
         (
             "🤖 Второе мнение: "
             f"✅ {counts['apply']} · 🟡 {counts['verify']} · 🚫 {counts['reject']}"
@@ -96,6 +112,10 @@ def format_report_page(report: dict[str, Any], page: int = 0) -> str:
             confidence = recommendation.get("confidence")
             if isinstance(confidence, (int, float)):
                 lines.append(f"Первичный аудит: {round(max(0, min(1, confidence)) * 100)}%")
+        elif status == "needs_review":
+            lines.append(f"🟡 <i>Не подтверждено для исправления</i> · {_escape(_clip(item.get('reason'), 190))}")
+        elif status == "rejected":
+            lines.append(f"🚫 <i>Отклонено перепроверкой</i> · {_escape(_clip(item.get('reason'), 190))}")
         elif status == "skipped":
             lines.append(f"▫️ Пропущено: {_escape(_clip(item.get('reason'), 190))}")
         else:
@@ -104,7 +124,7 @@ def format_report_page(report: dict[str, Any], page: int = 0) -> str:
     stop_reason = report.get("stop_reason")
     if stop_reason:
         lines.append(f"⚠️ Аудит остановлен досрочно: {_escape(_clip(stop_reason, 260))}")
-    lines.append("🔍 — детали · ✅ — запустить исправление · 🚫 — отклонить · ✏️ — свои указания")
+    lines.append("🔍 — детали · кнопки исправления доступны только после независимого подтверждения исходниками")
     result = "\n".join(lines).strip()
     return result[:3900]
 
@@ -120,7 +140,12 @@ def format_report_detail(report: dict[str, Any], index: int) -> str:
     if status == "skipped":
         lines.extend(["▫️ <b>Рекомендация не выдана</b>", _escape(item.get("reason", "Причина не указана"))])
         return "\n".join(lines)
-    if status != "recommendation":
+    if status == "rejected":
+        lines.extend(["🚫 <b>Отклонено независимой перепроверкой</b>", _escape(item.get("reason", "Причина не указана"))])
+        return "\n".join(lines)
+    if status == "needs_review":
+        lines.extend(["🟡 <b>Недостаточно подтверждений для запуска исправления</b>", _escape(item.get("reason", "Причина не указана")), ""])
+    elif status != "recommendation":
         lines.extend(["⚠️ <b>Репозиторий не удалось проверить</b>", _escape(item.get("reason", "Причина не указана"))])
         return "\n".join(lines)
 
@@ -136,7 +161,9 @@ def format_report_detail(report: dict[str, Any], index: int) -> str:
     for evidence in recommendation.get("evidence", [])[:3]:
         path = _escape(_clip(evidence.get("path"), 180))
         detail = _escape(_clip(evidence.get("detail"), 260))
-        lines.append(f"• <code>{path}</code>\n{detail}")
+        quote = _escape(_clip(evidence.get("quote"), 180))
+        quote_line = f"\n<code>{quote}</code>" if quote else ""
+        lines.append(f"• <code>{path}</code>\n{detail}{quote_line}")
     lines.extend([
         "",
         f"🛠 <b>Предложенное изменение</b>\n{_escape(_clip(recommendation.get('change'), 560))}",
@@ -187,7 +214,7 @@ def format_review_summary(report: dict[str, Any]) -> str:
     ):
         matching = [
             item for item in items
-            if item.get("status") == "recommendation"
+            if isinstance(item.get("review"), dict)
             and (item.get("review") or {}).get("verdict", "verify") == verdict
         ]
         if not matching:

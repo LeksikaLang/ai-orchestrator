@@ -11,15 +11,15 @@ from typing import Any
 import requests
 
 try:
-    from scripts.audit_report import format_report_page, report_page_items, report_page_count
+    from scripts.audit_report import format_report_page, report_page_items, report_page_count, is_actionable_report_item
 except ModuleNotFoundError:
-    from audit_report import format_report_page, report_page_items, report_page_count
+    from audit_report import format_report_page, report_page_items, report_page_count, is_actionable_report_item
 
 
 def _keyboard(report: dict[str, Any], run_id: str, page: int) -> dict[str, Any]:
     rows: list[list[dict[str, str]]] = []
     for index, item in report_page_items(report, page):
-        if item.get("status") == "recommendation":
+        if is_actionable_report_item(item):
             rows.append([
                 {"text": "🔍", "callback_data": f"detail:{run_id}:{index}"},
                 {"text": "✅", "callback_data": f"apply:{run_id}:{index}:{page}"},

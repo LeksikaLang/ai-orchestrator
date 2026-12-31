@@ -209,10 +209,39 @@ def _has_incomplete_ending(value: str) -> bool:
     return bool(words and words[-1] in INCOMPLETE_ENDINGS)
 
 
+def normalize_source_quote(value: str) -> str:
+    """Normalize a verbatim quote and remove the line-number prefix used in excerpts."""
+    without_line_numbers = re.sub(r"(?m)^\s*\d{5}\s+\|\s?", "", str(value or ""))
+    return re.sub(r"\s+", " ", without_line_numbers).strip().casefold()
+
+
+def source_quote_matches(quote: str, source_text: str, minimum: int = 12) -> bool:
+    """Require a claimed source quote to occur verbatim in the supplied excerpt."""
+    normalized_quote = normalize_source_quote(quote)
+    normalized_source = normalize_source_quote(source_text)
+    return len(normalized_quote) >= minimum and normalized_quote in normalized_source
+
+
+def review_decision_is_actionable(review: dict[str, Any] | None) -> bool:
+    """Only a high-confidence independent review that verified a missing fix is actionable."""
+    if not isinstance(review, dict):
+        return False
+    try:
+        confidence = float(review.get("confidence"))
+    except (TypeError, ValueError):
+        return False
+    return (
+        str(review.get("verdict", "")).strip().casefold() == "apply"
+        and str(review.get("source_check", "")).strip().casefold() == "missing_confirmed"
+        and 0.85 <= confidence <= 1.0
+    )
+
+
 def validate_recommendation(
     raw: str,
     allowed_source_paths: set[str],
     min_confidence: float = 0.72,
+    source_files: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Return a recommendation only when it is complete, specific and evidence-backed."""
     try:
@@ -261,14 +290,20 @@ def validate_recommendation(
             return None, "invalid evidence item"
         path = str(item.get("path") or "").strip()
         detail = re.sub(r"\s+", " ", str(item.get("detail") or "")).strip()
+        quote = str(item.get("quote") or "").strip()
         if path not in allowed_source_paths:
             return None, f"evidence path was not supplied to the model: {path[:120]}"
         if path in seen:
             continue
         if not 15 <= len(detail) <= 350:
             return None, f"evidence detail is too short or too long for {path}"
+        if source_files is not None and not source_quote_matches(quote, source_files.get(path, "")):
+            return None, f"evidence quote is missing or does not match supplied source: {path[:120]}"
         seen.add(path)
-        cleaned_evidence.append({"path": path, "detail": detail})
+        cleaned = {"path": path, "detail": detail}
+        if quote:
+            cleaned["quote"] = quote[:350]
+        cleaned_evidence.append(cleaned)
 
     if not cleaned_evidence:
         return None, "no valid evidence remained"

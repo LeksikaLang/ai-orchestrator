@@ -9,6 +9,7 @@ from scripts.audit_report import (
     report_page_count,
     report_page_items,
     review_counts,
+    is_actionable_report_item,
 )
 
 
@@ -32,7 +33,8 @@ def make_report(count: int = 10):
             "review": {
                 "verdict": ("apply", "verify", "reject")[index % 3],
                 "reason": "The second reviewer compared the claim with the supplied source excerpt.",
-                "confidence": 0.8,
+                "source_check": ("missing_confirmed", "insufficient_evidence", "already_present")[index % 3],
+                "confidence": 0.9 if index % 3 == 0 else 0.8,
                 "model": "review-model",
             },
             "audit_model": "audit-model",
@@ -108,6 +110,24 @@ class AuditReportFormattingTests(unittest.TestCase):
         self.assertIn("no safe source files", format_report_detail(report, 0))
         self.assertIn("provider unavailable", format_report_detail(report, 1))
 
+    def test_only_independently_confirmed_high_confidence_items_are_actionable(self):
+        report = make_report(3)
+        items = report["items"]
+        self.assertTrue(is_actionable_report_item(items[0]))
+        self.assertFalse(is_actionable_report_item(items[1]))
+        self.assertFalse(is_actionable_report_item(items[2]))
+
+    def test_report_distinguishes_withheld_and_rejected_findings(self):
+        report = make_report(2)
+        report["items"][0]["status"] = "needs_review"
+        report["items"][0]["reason"] = "Контекст вызова не представлен."
+        report["items"][1]["status"] = "rejected"
+        report["items"][1]["reason"] = "Проверка уже есть в коде."
+        text = format_report_page(report, 0)
+        self.assertIn("вручную", text)
+        self.assertIn("отклонено", text)
+        self.assertIn("Контекст вызова не представлен.", text)
+        self.assertIn("Проверка уже есть в коде.", text)
 
 if __name__ == "__main__":
     unittest.main()

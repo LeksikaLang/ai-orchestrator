@@ -13,6 +13,9 @@ from scripts.audit_quality import (
     select_file_index_paths,
     select_source_paths,
     validate_recommendation,
+    normalize_source_quote,
+    source_quote_matches,
+    review_decision_is_actionable,
     SEMANTIC_REVIEW_RULES,
 )
 
@@ -171,6 +174,7 @@ class RecommendationQualityTests(unittest.TestCase):
                         "Функция finishWeek увеличивает номер недели и списывает расходы "
                         "без проверки последнего обработанного номера."
                     ),
+                    "quote": "function finishWeek(){ state.week += 1; }",
                 }
             ],
             "change": (
@@ -186,7 +190,11 @@ class RecommendationQualityTests(unittest.TestCase):
 
     def test_accepts_complete_evidence_backed_recommendation(self) -> None:
         raw = json.dumps(self.valid_payload(), ensure_ascii=False)
-        recommendation, reason = validate_recommendation(raw, {"src/game.js"})
+        recommendation, reason = validate_recommendation(
+            raw,
+            {"src/game.js"},
+            source_files={"src/game.js": "00001 | function finishWeek(){ state.week += 1; }"},
+        )
         self.assertEqual(reason, "")
         self.assertIsNotNone(recommendation)
         self.assertEqual(recommendation["evidence"][0]["path"], "src/game.js")
@@ -227,6 +235,37 @@ class RecommendationQualityTests(unittest.TestCase):
         self.assertIsNone(recommendation)
         self.assertTrue(reason.startswith("model skipped"))
 
+    def test_rejects_evidence_quote_not_present_in_source(self) -> None:
+        payload = self.valid_payload()
+        payload["evidence"][0]["quote"] = "response.ok is checked before JSON parsing"
+        recommendation, reason = validate_recommendation(
+            json.dumps(payload, ensure_ascii=False),
+            {"src/game.js"},
+            source_files={"src/game.js": "00001 | function finishWeek(){ state.week += 1; }"},
+        )
+        self.assertIsNone(recommendation)
+        self.assertIn("quote", reason)
+
+    def test_source_quote_matching_ignores_excerpt_line_number_prefixes(self) -> None:
+        self.assertTrue(source_quote_matches(
+            "function finishWeek(){ state.week += 1; }",
+            "00001 | function finishWeek(){ state.week += 1; }",
+        ))
+        self.assertEqual(normalize_source_quote("00002 | if (!response.ok) throw error;"), "if (!response.ok) throw error;")
+
+    def test_only_high_confidence_missing_protection_is_actionable(self) -> None:
+        self.assertTrue(review_decision_is_actionable({
+            "verdict": "apply", "source_check": "missing_confirmed", "confidence": 0.91
+        }))
+        self.assertFalse(review_decision_is_actionable({
+            "verdict": "apply", "source_check": "missing_confirmed", "confidence": 0.84
+        }))
+        self.assertFalse(review_decision_is_actionable({
+            "verdict": "apply", "source_check": "already_present", "confidence": 0.99
+        }))
+        self.assertFalse(review_decision_is_actionable({
+            "verdict": "verify", "source_check": "missing_confirmed", "confidence": 0.99
+        }))
 
 if __name__ == "__main__":
     unittest.main()
