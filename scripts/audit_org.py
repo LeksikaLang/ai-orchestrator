@@ -1147,18 +1147,36 @@ def main() -> None:
         if DELAY_SECONDS:
             time.sleep(DELAY_SECONDS)
 
-    recommendation_items = [
-        item for item in report_items if item.get("status") == "recommendation"
-    ]
     overall_summary, summary_model = review_recommendations(
         report_items, provider_routes, unavailable_models
     )
+    # The second review is an actual publication gate, not decorative metadata.
+    for item in report_items:
+        if item.get("status") != "recommendation":
+            continue
+        review = item.get("review") or {}
+        verdict = str(review.get("verdict", "verify")).strip().casefold()
+        source_check = str(review.get("source_check", "insufficient_evidence")).strip().casefold()
+        reason = str(review.get("reason", "Независимая проверка не дала достаточного подтверждения.")).strip()
+        if verdict == "reject" or source_check == "already_present":
+            item["status"] = "rejected"
+            item["reason"] = reason[:420]
+        elif not review_decision_is_actionable(review):
+            item["status"] = "needs_review"
+            item["reason"] = reason[:420]
+
+    recommendation_items = [
+        item for item in report_items if item.get("status") == "recommendation"
+    ]
+    needs_review_items = [item for item in report_items if item.get("status") == "needs_review"]
+    rejected_items = [item for item in report_items if item.get("status") == "rejected"]
     review_counts = {"apply": 0, "verify": 0, "reject": 0}
-    for item in recommendation_items:
-        verdict = (item.get("review") or {}).get("verdict", "verify")
-        if verdict not in review_counts:
-            verdict = "verify"
-        review_counts[verdict] += 1
+    for item in report_items:
+        review = item.get("review")
+        if not isinstance(review, dict):
+            continue
+        verdict = str(review.get("verdict", "verify")).strip().casefold()
+        review_counts[verdict if verdict in review_counts else "verify"] += 1
 
     report = {
         "schema_version": 1,
@@ -1170,6 +1188,8 @@ def main() -> None:
         "checked_repositories": len(report_items),
         "discovered_repositories": len(repos),
         "recommendation_count": len(recommendation_items),
+        "needs_review_count": len(needs_review_items),
+        "rejected_count": len(rejected_items),
         "skipped_count": skipped,
         "error_count": failed,
         "stop_reason": stop_reason,
@@ -1181,7 +1201,8 @@ def main() -> None:
     report_path = write_audit_report(report)
     print(
         f"Audit complete: checked={len(report_items)}/{len(repos)}, "
-        f"recommendations={len(recommendation_items)}, skipped={skipped}, errors={failed}, "
+        f"actionable={len(recommendation_items)}, needs_review={len(needs_review_items)}, "
+        f"rejected={len(rejected_items)}, skipped={skipped}, errors={failed}, "
         f"review={review_counts}. Report saved: {report_path}"
     )
 
