@@ -805,7 +805,7 @@ def review_recommendations(
         "source_check=missing_confirmed разрешён только если нужной защиты действительно нет; "
         "already_present означает, что рекомендация уже закрыта существующим кодом; "
         "insufficient_evidence означает, что данных недостаточно. Для первых двух статусов "
-        "verified_quote обязан дословно присутствовать в source_excerpt. "
+        "verified_quote обязан дословно присутствовать в related_source_files[verified_path]. "
         "Не пропускай id и не добавляй неизвестные id. Пиши по-русски."
     )
 
