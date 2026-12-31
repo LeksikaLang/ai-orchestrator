@@ -36,6 +36,7 @@ from scripts.audit_report import (
     format_report_detail,
     format_report_page,
     format_review_summary,
+    is_actionable_report_item,
     report_page_count,
     report_page_items,
 )
@@ -309,7 +310,7 @@ def report_keyboard(run_id: str, report: dict[str, Any], page: int) -> InlineKey
         decision = _REPORT_DECISIONS.get(f"{run_id}:{index}")
         if decision:
             continue
-        if item.get("status") == "recommendation":
+        if is_actionable_report_item(item):
             rows.append([
                 InlineKeyboardButton(text="🔍", callback_data=f"detail:{run_id}:{index}"),
                 InlineKeyboardButton(text="✅", callback_data=f"apply:{run_id}:{index}:{page}"),
@@ -2188,7 +2189,7 @@ async def show_report_detail(callback: CallbackQuery) -> None:
                 parse_mode=ParseMode.HTML,
                 reply_markup=(
                     detail_keyboard(run_id, index, page)
-                    if item.get("status") == "recommendation"
+                    if is_actionable_report_item(item)
                     else InlineKeyboardMarkup(inline_keyboard=[[
                         InlineKeyboardButton(
                             text="✖️", callback_data=f"close:{run_id}:{index}"
@@ -2246,8 +2247,8 @@ async def _report_action_context(callback: CallbackQuery, state: FSMContext):
     if not 0 <= index < len(report.get("items", [])):
         raise ValueError("Элемент отчёта не найден")
     item = report["items"][index]
-    if item.get("status") != "recommendation":
-        raise ValueError("У этого репозитория нет предложения для изменения")
+    if not is_actionable_report_item(item):
+        raise ValueError("Предложение не прошло независимую проверку исходников и не доступно для автоматического исправления")
     if _REPORT_DECISIONS.get(f"{run_id}:{index}"):
         raise ValueError("Это предложение уже обработано в текущем сеансе бота")
     repository = str(item.get("repository", ""))
