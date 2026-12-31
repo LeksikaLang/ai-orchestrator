@@ -88,6 +88,141 @@ class ModelRoutingError(RuntimeError):
     """All eligible chat models failed, or the API reported a project-wide block."""
 
 
+class ResponseValidationError(RuntimeError):
+    """A provider returned HTTP 200 but its body cannot be used as a chat response."""
+
+
+def _content_text(value: Any) -> str:
+    """Normalize text-bearing OpenAI, Responses API, and compatible content blocks."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        text = value.get("text")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+        nested = value.get("content")
+        if isinstance(nested, (str, list)):
+            return _content_text(nested)
+        return ""
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+                elif isinstance(item.get("content"), (str, list)):
+                    nested = _content_text(item["content"])
+                    if nested:
+                        parts.append(nested)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _response_shape(payload: Any) -> str:
+    """Describe only response structure; never log prompts, credentials, or model output."""
+    if not isinstance(payload, dict):
+        return f"top_level_type={type(payload).__name__}"
+    keys = sorted(str(key) for key in payload.keys())[:12]
+    details = [f"top_level_keys={keys}"]
+    choices = payload.get("choices")
+    if choices is not None:
+        details.append(f"choices_type={type(choices).__name__}")
+        if isinstance(choices, list):
+            details.append(f"choices_count={len(choices)}")
+            if choices and isinstance(choices[0], dict):
+                first = choices[0]
+                details.append(f"first_choice_keys={sorted(str(key) for key in first.keys())[:10]}")
+                message = first.get("message")
+                if isinstance(message, dict):
+                    details.append(f"message_keys={sorted(str(key) for key in message.keys())[:10]}")
+    return "; ".join(details)
+
+
+def extract_chat_completion_text(response: Any) -> str:
+    """Read usable text from common OpenAI-compatible and equivalent response shapes."""
+    try:
+        payload = response.json()
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ResponseValidationError("provider response body is not valid JSON") from exc
+
+    if not isinstance(payload, dict):
+        raise ResponseValidationError(
+            f"unexpected chat response schema ({_response_shape(payload)})"
+        )
+
+    error = payload.get("error")
+    if error:
+        if isinstance(error, dict):
+            detail = str(error.get("message") or error.get("status") or "provider error")
+        else:
+            detail = str(error)
+        raise ResponseValidationError(f"provider returned an error object: {detail[:180]}")
+
+    choices = payload.get("choices")
+    if isinstance(choices, list):
+        for choice in choices[:3]:
+            if not isinstance(choice, dict):
+                continue
+            message = choice.get("message") or choice.get("delta")
+            if isinstance(message, dict):
+                refusal = message.get("refusal")
+                if isinstance(refusal, str) and refusal.strip():
+                    raise ResponseValidationError("provider returned a refusal instead of an audit result")
+                content = _content_text(message.get("content"))
+                if content:
+                    return content
+            legacy_text = _content_text(choice.get("text"))
+            if legacy_text:
+                return legacy_text
+
+    # OpenAI Responses API.
+    output_text = payload.get("output_text")
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
+    output = payload.get("output")
+    if isinstance(output, list):
+        chunks: list[str] = []
+        for item in output:
+            if isinstance(item, dict):
+                text = _content_text(item.get("content"))
+                if text:
+                    chunks.append(text)
+        if chunks:
+            return "\n".join(chunks).strip()
+
+    # Native Google Generative Language response shape.
+    candidates = payload.get("candidates")
+    if isinstance(candidates, list):
+        chunks = []
+        for candidate in candidates[:3]:
+            if not isinstance(candidate, dict):
+                continue
+            content = candidate.get("content")
+            if isinstance(content, dict):
+                text = _content_text(content.get("parts"))
+                if text:
+                    chunks.append(text)
+        if chunks:
+            return "\n".join(chunks).strip()
+
+    # A few OpenAI-compatible gateways wrap one message at the top level.
+    message = payload.get("message")
+    if isinstance(message, dict):
+        content = _content_text(message.get("content"))
+        if content:
+            return content
+    content = _content_text(payload.get("content"))
+    if content:
+        return content
+
+    raise ResponseValidationError(
+        f"unexpected or empty chat-completion response ({_response_shape(payload)})"
+    )
+
+
 def _provider_error_detail(response: Any) -> str:
     """Extract a short, useful provider error without logging request data."""
     try:
@@ -162,8 +297,9 @@ def post_with_model_fallback(
     sleep_fn: Callable[[float], None] | None = None,
     on_retry: Callable[[str], None] | None = None,
     on_fallback: Callable[[str, str, str], None] | None = None,
+    response_validator: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, str]:
-    """Try chat models in order, switching immediately on model-specific 429s."""
+    """Try models in order; an unusable HTTP 200 response also triggers fallback."""
     all_models = list(dict.fromkeys(
         model.strip() for model in model_ids if isinstance(model, str) and model.strip()
     ))
@@ -198,6 +334,24 @@ def post_with_model_fallback(
                 # A 429 should switch models, not waste time retrying an exhausted quota.
                 retry_status_codes={500, 502, 503, 504},
             )
+            try:
+                (response_validator or extract_chat_completion_text)(response)
+            except (ResponseValidationError, ValueError, KeyError, IndexError, TypeError) as exc:
+                reason = (
+                    str(exc)[:350]
+                    if isinstance(exc, ResponseValidationError)
+                    else f"response validator failed ({type(exc).__name__})"
+                )
+                exhausted.add(model_id)
+                failures.append(f"{model_id} (invalid HTTP 200 response: {reason})")
+                if on_retry:
+                    on_retry(
+                        f"{model_id} returned an unusable HTTP 200 response; "
+                        f"moving to next model ({reason})"
+                    )
+                previous_model = model_id
+                continue
+
             if previous_model and on_fallback:
                 on_fallback(previous_model, model_id, failures[-1] if failures else "")
             return response, model_id
@@ -248,8 +402,9 @@ def post_with_provider_fallback(
     sleep_fn: Callable[[float], None] | None = None,
     on_retry: Callable[[str], None] | None = None,
     on_fallback: Callable[[str, str, str], None] | None = None,
+    response_validator: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, str, str]:
-    """Route across independent providers after their model routes are exhausted."""
+    """Route across providers when transport, schema, or task validation fails."""
     unavailable = unavailable_models if unavailable_models is not None else set()
     failures: list[str] = []
 
@@ -305,6 +460,7 @@ def post_with_provider_fallback(
                         )
                     ) if on_fallback else None
                 ),
+                response_validator=response_validator,
             )
             unavailable.update(
                 _route_model_key(slug, model)

@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 import requests
 
-from scripts.provider_retry import ModelRoutingError, post_with_model_fallback, post_with_provider_fallback, post_with_retries
+from scripts.provider_retry import (
+    ModelRoutingError,
+    ResponseValidationError,
+    extract_chat_completion_text,
+    post_with_model_fallback,
+    post_with_provider_fallback,
+    post_with_retries,
+)
 
 
 class FakeResponse:
     def __init__(self, status_code: int, headers: dict | None = None) -> None:
         self.status_code = status_code
         self.headers = headers or {}
+        self.payload = (
+            {"choices": [{"message": {"content": "ok"}}]}
+            if status_code < 400 else {}
+        )
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -336,6 +348,140 @@ class ProviderRetryTests(unittest.TestCase):
             "https://limited.invalid/v1/chat/completions",
             "https://available.invalid/v1/chat/completions",
         ])
+
+
+    def test_extracts_content_block_and_responses_api_shapes(self) -> None:
+        blocks = FakeResponse(200)
+        blocks.payload = {
+            "choices": [{
+                "message": {
+                    "content": [
+                        {"type": "text", "text": "first"},
+                        {"type": "output_text", "text": "second"},
+                    ]
+                }
+            }]
+        }
+        self.assertEqual(extract_chat_completion_text(blocks), "first\nsecond")
+
+        responses_api = FakeResponse(200)
+        responses_api.payload = {"output_text": "Responses API text"}
+        self.assertEqual(extract_chat_completion_text(responses_api), "Responses API text")
+
+        gemini = FakeResponse(200)
+        gemini.payload = {
+            "candidates": [{
+                "content": {"parts": [{"text": "Gemini native text"}]}
+            }]
+        }
+        self.assertEqual(extract_chat_completion_text(gemini), "Gemini native text")
+
+    def test_model_router_switches_on_unexpected_http_200_schema(self) -> None:
+        calls: list[str] = []
+        invalid = FakeResponse(200)
+        invalid.payload = {"id": "request-1", "status": "completed", "result": []}
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return invalid if json["model"] == "primary" else FakeResponse(200)
+
+        unavailable: set[str] = set()
+        response, selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["primary", "fallback"],
+            unavailable_models=unavailable,
+            request_fn=request_fn,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(selected, "fallback")
+        self.assertEqual(calls, ["primary", "fallback"])
+        self.assertEqual(unavailable, {"primary"})
+
+    def test_model_router_switches_on_empty_http_200_content(self) -> None:
+        calls: list[str] = []
+        empty = FakeResponse(200)
+        empty.payload = {"choices": [{"message": {"content": ""}}]}
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            return empty if json["model"] == "empty" else FakeResponse(200)
+
+        _response, selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["empty", "healthy"],
+            request_fn=request_fn,
+        )
+        self.assertEqual(selected, "healthy")
+        self.assertEqual(calls, ["empty", "healthy"])
+
+    def test_task_validator_failure_switches_to_next_model(self) -> None:
+        calls: list[str] = []
+        invalid_json = FakeResponse(200)
+        invalid_json.payload = {"choices": [{"message": {"content": "{not-json}"}}]}
+
+        def request_fn(_url, *, json, **_kwargs):
+            calls.append(json["model"])
+            if json["model"] == "bad-json":
+                return invalid_json
+            result = FakeResponse(200)
+            result.payload = {"choices": [{"message": {"content": '{"paths":["src/main.py"]}'}}]}
+            return result
+
+        def require_json(response):
+            raw = extract_chat_completion_text(response)
+            try:
+                json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ResponseValidationError("model did not return valid task JSON") from exc
+
+        _response, selected = post_with_model_fallback(
+            "https://provider.invalid/chat/completions",
+            headers={},
+            json_body={"messages": []},
+            model_ids=["bad-json", "good-json"],
+            request_fn=request_fn,
+            response_validator=require_json,
+        )
+        self.assertEqual(selected, "good-json")
+        self.assertEqual(calls, ["bad-json", "good-json"])
+
+    def test_provider_router_switches_vendor_after_invalid_http_200(self) -> None:
+        bad = FakeResponse(200)
+        bad.payload = {"choices": []}
+        providers: list[str] = []
+
+        def request_fn(url, **_kwargs):
+            providers.append(url)
+            return bad if "bad.invalid" in url else FakeResponse(200)
+
+        unavailable: set[str] = set()
+        response, provider, model = post_with_provider_fallback(
+            [
+                {
+                    "slug": "bad",
+                    "base_url": "https://bad.invalid/v1",
+                    "api_key": "bad-key",
+                    "model_ids": ["bad-model"],
+                },
+                {
+                    "slug": "good",
+                    "base_url": "https://good.invalid/v1",
+                    "api_key": "good-key",
+                    "model_ids": ["good-model"],
+                },
+            ],
+            json_body={"messages": []},
+            unavailable_models=unavailable,
+            request_fn=request_fn,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((provider, model), ("good", "good-model"))
+        self.assertEqual(len(providers), 2)
+        self.assertIn("bad::bad-model", unavailable)
 
     def test_retry_budget_is_bounded(self) -> None:
         attempts = 0
