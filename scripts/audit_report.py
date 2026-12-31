@@ -124,7 +124,7 @@ def format_report_page(report: dict[str, Any], page: int = 0) -> str:
     stop_reason = report.get("stop_reason")
     if stop_reason:
         lines.append(f"⚠️ Аудит остановлен досрочно: {_escape(_clip(stop_reason, 260))}")
-    lines.append("🔍 — детали · ✅ — запустить исправление · 🚫 — отклонить · ✏️ — свои указания")
+    lines.append("🔍 — детали · кнопки исправления доступны только после независимого подтверждения исходниками")
     result = "\n".join(lines).strip()
     return result[:3900]
 
