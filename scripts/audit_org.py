@@ -918,6 +918,7 @@ def review_recommendations(
                 review = indexed.get(index)
                 verdict = str(review.get("verdict", "")).strip().casefold() if review else ""
                 source_check = str(review.get("source_check", "")).strip().casefold() if review else "insufficient_evidence"
+                verified_path = str(review.get("verified_path", "")).strip() if review else ""
                 verified_quote = str(review.get("verified_quote", "")).strip() if review else ""
                 reason = re.sub(r"\s+", " ", str(review.get("reason", ""))).strip() if review else ""
                 try:
