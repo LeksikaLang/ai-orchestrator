@@ -930,7 +930,7 @@ def review_recommendations(
                 else:
                     if source_check == "already_present":
                         verdict = "reject"
-                    elif source_check == "insufficient_evidence" and verdict == "apply":
+                    elif source_check == "insufficient_evidence":
                         verdict = "verify"
                     elif verdict == "apply" and confidence < 0.85:
                         verdict = "verify"
